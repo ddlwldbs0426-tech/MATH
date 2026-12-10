@@ -1,0 +1,8 @@
+streamlit
+biopython
+numpy
+pandas
+scipy
+plotly
+requests
+py3Dmol
