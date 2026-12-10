@@ -1,46 +1,43 @@
 
-import io
 import copy
+import io
 import re
 
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 import plotly.express as px
+import plotly.graph_objects as go
 import requests
 import streamlit as st
 
+from Bio.Align import PairwiseAligner
 from Bio.PDB import PDBParser, ShrakeRupley
 from Bio.PDB.Polypeptide import is_aa
-from Bio.Align import PairwiseAligner
 from scipy.spatial import cKDTree
 
 
 # =========================================================
-# 1. 기본 설정
+# 1. 앱 기본 설정
 # =========================================================
 
 st.set_page_config(
     page_title="Virtual Antibody Design & Evaluation",
     page_icon="🧬",
-    layout="wide"
+    layout="wide",
 )
 
 REFERENCE_ID = "4G3Y"
-
-# 4G3Y의 PDB 파일상 체인 ID
 REFERENCE_ANTIGEN = "C"
 REFERENCE_HEAVY = "H"
 REFERENCE_LIGHT = "L"
 
 AA_MAP = {
-    "ALA": "A", "ARG": "R", "ASN": "N",
-    "ASP": "D", "CYS": "C", "GLN": "Q",
-    "GLU": "E", "GLY": "G", "HIS": "H",
-    "ILE": "I", "LEU": "L", "LYS": "K",
-    "MET": "M", "PHE": "F", "PRO": "P",
-    "SER": "S", "THR": "T", "TRP": "W",
-    "TYR": "Y", "VAL": "V", "MSE": "M"
+    "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D",
+    "CYS": "C", "GLN": "Q", "GLU": "E", "GLY": "G",
+    "HIS": "H", "ILE": "I", "LEU": "L", "LYS": "K",
+    "MET": "M", "PHE": "F", "PRO": "P", "SER": "S",
+    "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
+    "MSE": "M",
 }
 
 VALID_AA = set("ACDEFGHIKLMNPQRSTVWYX")
@@ -48,51 +45,34 @@ VALID_AA = set("ACDEFGHIKLMNPQRSTVWYX")
 st.markdown("""
 <style>
 .main-title {
-    font-size: 2.2rem;
+    font-size: 2.15rem;
     font-weight: 800;
 }
 .subtitle {
     color: #64748b;
     font-size: 1rem;
 }
-.section-note {
-    color: #64748b;
-    font-size: 0.9rem;
-}
 </style>
 """, unsafe_allow_html=True)
 
 
 # =========================================================
-# 2. PDB 구조 다운로드
+# 2. 기준 PDB 다운로드 및 구조 읽기
 # =========================================================
 
 @st.cache_data(ttl=86400)
-def download_reference():
+def download_reference_pdb():
 
-    url = (
-        f"https://files.rcsb.org/download/"
-        f"{REFERENCE_ID}.pdb"
-    )
+    url = f"https://files.rcsb.org/download/{REFERENCE_ID}.pdb"
 
-    response = requests.get(
-        url,
-        timeout=30
-    )
-
+    response = requests.get(url, timeout=30)
     response.raise_for_status()
 
     if "ATOM" not in response.text:
-        raise ValueError(
-            "PDB 파일에서 원자 좌표를 찾을 수 없습니다."
-        )
+        raise ValueError("PDB 파일에서 원자 좌표를 찾을 수 없습니다.")
 
     return response.text
 
-
-# =========================================================
-# 3. PDB 구조 읽기
-# =========================================================
 
 def parse_structure(pdb_text):
 
@@ -106,9 +86,7 @@ def parse_structure(pdb_text):
     models = list(structure.get_models())
 
     if not models:
-        raise ValueError(
-            "PDB 파일에서 구조를 읽지 못했습니다."
-        )
+        raise ValueError("PDB 파일에서 구조 모델을 찾을 수 없습니다.")
 
     return models[0]
 
@@ -119,7 +97,7 @@ def get_chain_ids(model):
 
 
 # =========================================================
-# 4. 아미노산 서열 추출
+# 3. 아미노산 서열 처리 및 비교
 # =========================================================
 
 def clean_sequence(sequence):
@@ -127,14 +105,14 @@ def clean_sequence(sequence):
     sequence = re.sub(
         r"\s+",
         "",
-        sequence.upper()
+        str(sequence).upper()
     )
 
     invalid = set(sequence) - VALID_AA
 
     if invalid:
         raise ValueError(
-            "올바르지 않은 아미노산 코드가 있습니다: "
+            "올바르지 않은 아미노산 1문자 코드가 포함되어 있습니다: "
             + ", ".join(sorted(invalid))
         )
 
@@ -143,28 +121,25 @@ def clean_sequence(sequence):
 
 def extract_sequence(chain):
 
-    sequence = []
+    letters = []
 
     for residue in chain:
 
         if is_aa(residue, standard=False):
 
-            sequence.append(
-                AA_MAP.get(
-                    residue.resname.upper(),
-                    "X"
-                )
+            letters.append(
+                AA_MAP.get(residue.resname.upper(), "X")
             )
 
-    return "".join(sequence)
+    return "".join(letters)
 
 
-def compare_sequences(sequence1, sequence2):
+def compare_sequences(input_sequence, structure_sequence):
 
-    sequence1 = clean_sequence(sequence1)
-    sequence2 = clean_sequence(sequence2)
+    seq1 = clean_sequence(input_sequence)
+    seq2 = clean_sequence(structure_sequence)
 
-    if not sequence1 or not sequence2:
+    if not seq1 or not seq2:
         return None
 
     aligner = PairwiseAligner()
@@ -175,37 +150,30 @@ def compare_sequences(sequence1, sequence2):
     aligner.open_gap_score = -4
     aligner.extend_gap_score = -0.5
 
-    alignment = aligner.align(
-        sequence1,
-        sequence2
-    )[0]
+    alignment = aligner.align(seq1, seq2)[0]
 
-    indices = alignment.indices
-
-    paired = [
+    paired_positions = [
         (i, j)
         for i, j in zip(
-            indices[0],
-            indices[1]
+            alignment.indices[0],
+            alignment.indices[1]
         )
         if i >= 0 and j >= 0
     ]
 
-    if not paired:
+    if not paired_positions:
         return None
 
     matches = sum(
-        sequence1[i] == sequence2[j]
-        for i, j in paired
+        seq1[i] == seq2[j]
+        for i, j in paired_positions
     )
 
-    identity = (
-        matches / len(paired) * 100
-    )
+    identity = matches / len(paired_positions) * 100
 
     coverage = (
-        len(paired)
-        / min(len(sequence1), len(sequence2))
+        len(paired_positions)
+        / min(len(seq1), len(seq2))
         * 100
     )
 
@@ -213,7 +181,7 @@ def compare_sequences(sequence1, sequence2):
 
 
 # =========================================================
-# 5. 원자 좌표 추출
+# 4. 원자 좌표 추출
 # =========================================================
 
 def extract_atoms(chain):
@@ -223,10 +191,7 @@ def extract_atoms(chain):
 
     for residue in chain:
 
-        if not is_aa(
-            residue,
-            standard=False
-        ):
+        if not is_aa(residue, standard=False):
             continue
 
         for atom in residue:
@@ -235,42 +200,34 @@ def extract_atoms(chain):
                 atom.element or ""
             ).strip().upper()
 
-            # 수소 원자 제외
-            if element in ("H", "D"):
+            if element in {"H", "D"}:
                 continue
 
             coordinates.append(
                 atom.coord.astype(float)
             )
 
-            insertion_code = (
-                residue.id[2].strip()
-            )
+            insertion_code = residue.id[2].strip()
 
-            residue_name = (
-                f"{chain.id}:"
-                f"{residue.resname}"
-                f"{residue.id[1]}"
-                f"{insertion_code}"
+            residue_label = (
+                f"{chain.id}:{residue.resname}"
+                f"{residue.id[1]}{insertion_code}"
             )
 
             metadata.append({
-
-                "residue": residue_name,
-
+                "residue": residue_label,
                 "atom": atom.name
-
             })
 
     if not coordinates:
 
-        return np.empty((0, 3)), []
+        return np.empty((0, 3), dtype=float), []
 
-    return np.array(coordinates), metadata
+    return np.asarray(coordinates, dtype=float), metadata
 
 
 # =========================================================
-# 6. 원자 간 거리와 접촉 아미노산 분석
+# 5. 원자 간 거리 및 접촉 아미노산 계산
 # =========================================================
 
 def calculate_contacts(
@@ -293,35 +250,27 @@ def calculate_contacts(
             model[chain_id]
         )
 
-        antibody_coords.extend(coords)
-        antibody_meta.extend(meta)
+        if len(coords):
+            antibody_coords.extend(coords)
+            antibody_meta.extend(meta)
 
-    antibody_coords = np.array(
+    antibody_coords = np.asarray(
         antibody_coords,
         dtype=float
     )
 
     if len(antigen_coords) == 0:
-        raise ValueError(
-            "항원 원자 좌표가 없습니다."
-        )
+        raise ValueError("항원 체인에서 분석할 원자를 찾지 못했습니다.")
 
     if len(antibody_coords) == 0:
-        raise ValueError(
-            "항체 원자 좌표가 없습니다."
-        )
+        raise ValueError("항체 체인에서 분석할 원자를 찾지 못했습니다.")
 
-    antigen_tree = cKDTree(
-        antigen_coords
-    )
-
-    antibody_tree = cKDTree(
-        antibody_coords
-    )
+    antigen_tree = cKDTree(antigen_coords)
+    antibody_tree = cKDTree(antibody_coords)
 
     neighbors = antigen_tree.query_ball_tree(
         antibody_tree,
-        r=cutoff
+        r=float(cutoff)
     )
 
     residue_pairs = {}
@@ -329,13 +278,14 @@ def calculate_contacts(
     atom_pair_count = 0
     minimum_distance = float("inf")
 
-    for i, indices in enumerate(neighbors):
+    for i, neighbor_indices in enumerate(neighbors):
 
-        for j in indices:
+        for j in neighbor_indices:
 
-            distance = np.linalg.norm(
-                antigen_coords[i]
-                - antibody_coords[j]
+            distance = float(
+                np.linalg.norm(
+                    antigen_coords[i] - antibody_coords[j]
+                )
             )
 
             atom_pair_count += 1
@@ -345,110 +295,76 @@ def calculate_contacts(
                 distance
             )
 
-            key = (
+            pair_key = (
                 antigen_meta[i]["residue"],
                 antibody_meta[j]["residue"]
             )
 
-            if key not in residue_pairs:
+            if pair_key not in residue_pairs:
 
-                residue_pairs[key] = {
-
+                residue_pairs[pair_key] = {
                     "최소 거리(Å)": distance,
-
                     "접촉 원자쌍 수": 1
-
                 }
 
             else:
 
-                residue_pairs[key][
-                    "최소 거리(Å)"
-                ] = min(
-
-                    residue_pairs[key][
-                        "최소 거리(Å)"
-                    ],
-
+                residue_pairs[pair_key]["최소 거리(Å)"] = min(
+                    residue_pairs[pair_key]["최소 거리(Å)"],
                     distance
-
                 )
 
-                residue_pairs[key][
-                    "접촉 원자쌍 수"
-                ] += 1
+                residue_pairs[pair_key]["접촉 원자쌍 수"] += 1
 
-    rows = []
-
-    for key, value in residue_pairs.items():
-
-        rows.append({
-
-            "TNF-α 아미노산": key[0],
-
-            "항체 아미노산": key[1],
-
-            "최소 거리(Å)": value[
-                "최소 거리(Å)"
-            ],
-
-            "접촉 원자쌍 수": value[
-                "접촉 원자쌍 수"
-            ]
-
-        })
-
-    columns = [
-
-        "TNF-α 아미노산",
-
-        "항체 아미노산",
-
-        "최소 거리(Å)",
-
-        "접촉 원자쌍 수"
-
+    rows = [
+        {
+            "TNF-α 아미노산": pair[0],
+            "항체 아미노산": pair[1],
+            "최소 거리(Å)": values["최소 거리(Å)"],
+            "접촉 원자쌍 수": values["접촉 원자쌍 수"]
+        }
+        for pair, values in residue_pairs.items()
     ]
 
-    df = pd.DataFrame(
+    columns = [
+        "TNF-α 아미노산",
+        "항체 아미노산",
+        "최소 거리(Å)",
+        "접촉 원자쌍 수"
+    ]
+
+    contacts_df = pd.DataFrame(
         rows,
         columns=columns
     )
 
-    if not df.empty:
+    if not contacts_df.empty:
 
-        df = df.sort_values(
+        contacts_df = contacts_df.sort_values(
             "최소 거리(Å)"
         ).reset_index(drop=True)
 
         median_distance = float(
-            df["최소 거리(Å)"].median()
+            contacts_df["최소 거리(Å)"].median()
         )
 
-        min_distance = float(
-            minimum_distance
-        )
+        minimum_value = minimum_distance
 
     else:
 
         median_distance = None
-        min_distance = None
+        minimum_value = None
 
     return {
-
-        "contacts": df,
-
+        "contacts": contacts_df,
         "atom_pairs": atom_pair_count,
-
-        "min_distance": min_distance,
-
+        "min_distance": minimum_value,
         "median_distance": median_distance
-
     }
 
 
 # =========================================================
-# 7. SASA 표면적 계산
+# 6. 용매 접근 가능 표면적(SASA) 계산
 # =========================================================
 
 def calculate_sasa(
@@ -457,33 +373,20 @@ def calculate_sasa(
     n_points=100
 ):
 
-    model = copy.deepcopy(
-        original_model
-    )
+    model = copy.deepcopy(original_model)
 
     for chain in list(model):
 
-        # 지정된 체인만 유지
         if chain.id not in selected_chains:
 
-            model.detach_child(
-                chain.id
-            )
-
+            model.detach_child(chain.id)
             continue
 
         for residue in list(chain):
 
-            # 아미노산만 남김
-            if not is_aa(
-                residue,
-                standard=False
-            ):
+            if not is_aa(residue, standard=False):
 
-                chain.detach_child(
-                    residue.id
-                )
-
+                chain.detach_child(residue.id)
                 continue
 
             for atom in list(residue):
@@ -492,40 +395,29 @@ def calculate_sasa(
                     atom.element or ""
                 ).strip().upper()
 
-                if element in ("H", "D"):
+                if element in {"H", "D"}:
 
-                    residue.detach_child(
-                        atom.id
-                    )
+                    residue.detach_child(atom.id)
 
     if not list(model.get_atoms()):
+        raise ValueError("SASA를 계산할 원자가 없습니다.")
 
-        raise ValueError(
-            "표면적을 계산할 원자가 없습니다."
-        )
-
-    sr = ShrakeRupley(
-        n_points=n_points
+    calculator = ShrakeRupley(
+        n_points=int(n_points)
     )
 
-    sr.compute(
+    calculator.compute(
         model,
         level="A"
     )
 
-    total_area = sum(
-
-        float(atom.sasa)
-
-        for atom in model.get_atoms()
-
+    return float(
+        sum(float(atom.sasa) for atom in model.get_atoms())
     )
-
-    return total_area
 
 
 # =========================================================
-# 8. 단백질 복합체 전체 분석
+# 7. 복합체 전체 분석
 # =========================================================
 
 @st.cache_data(show_spinner=False)
@@ -537,17 +429,12 @@ def analyze_complex(
     surface_points
 ):
 
-    model = parse_structure(
-        pdb_text
-    )
+    model = parse_structure(pdb_text)
 
-    available_chains = get_chain_ids(
-        model
-    )
+    available_chains = get_chain_ids(model)
 
     selected_chains = (
-        [antigen_id]
-        + list(antibody_ids)
+        [antigen_id] + list(antibody_ids)
     )
 
     for chain_id in selected_chains:
@@ -555,104 +442,68 @@ def analyze_complex(
         if chain_id not in available_chains:
 
             raise ValueError(
-                f"체인 {chain_id}을 찾을 수 없습니다."
+                f"PDB 구조에 체인 {chain_id}이(가) 없습니다."
             )
 
     if antigen_id in antibody_ids:
 
         raise ValueError(
-            "항원과 항체에 같은 체인을 지정할 수 없습니다."
+            "항원 체인과 항체 체인은 서로 달라야 합니다."
         )
 
-    # 거리 계산
     distance_result = calculate_contacts(
-
         model,
-
         antigen_id,
-
         antibody_ids,
-
         cutoff
-
     )
 
-    # 결합 전 항원 SASA
     antigen_sasa = calculate_sasa(
-
         model,
-
         [antigen_id],
-
         surface_points
-
     )
 
-    # 결합 전 항체 SASA
     antibody_sasa = calculate_sasa(
-
         model,
-
         antibody_ids,
-
         surface_points
-
     )
 
-    # 결합 후 복합체 SASA
     complex_sasa = calculate_sasa(
-
         model,
-
         selected_chains,
-
         surface_points
-
     )
 
-    # 가려진 전체 표면적
     bsa = (
-
         antigen_sasa
         + antibody_sasa
         - complex_sasa
-
     )
 
-    # 계면 한쪽 기준 면적
     interface_area = bsa / 2
 
-    sequences = {}
-
-    for chain_id in selected_chains:
-
-        sequences[chain_id] = extract_sequence(
-            model[chain_id]
-        )
+    sequences = {
+        chain_id: extract_sequence(model[chain_id])
+        for chain_id in selected_chains
+    }
 
     return {
-
         **distance_result,
-
         "antigen_sasa": antigen_sasa,
-
         "antibody_sasa": antibody_sasa,
-
         "complex_sasa": complex_sasa,
-
         "bsa": bsa,
-
         "interface_area": interface_area,
-
         "sequences": sequences,
-
-        "cutoff": cutoff
-
+        "cutoff": float(cutoff),
+        "surface_points": int(surface_points)
     }
 
 
 # =========================================================
-# 9. 3차원 단백질 구조 시각화
+# 8. 3차원 구조 시각화
 # =========================================================
 
 def make_3d_figure(
@@ -661,9 +512,7 @@ def make_3d_figure(
     figure_title
 ):
 
-    model = parse_structure(
-        pdb_text
-    )
+    model = parse_structure(pdb_text)
 
     fig = go.Figure()
 
@@ -675,15 +524,11 @@ def make_3d_figure(
         x_values = []
         y_values = []
         z_values = []
-
         labels = []
 
         for residue in model[chain_id]:
 
-            if not is_aa(
-                residue,
-                standard=False
-            ):
+            if not is_aa(residue, standard=False):
                 continue
 
             if "CA" not in residue:
@@ -691,96 +536,63 @@ def make_3d_figure(
 
             coord = residue["CA"].coord
 
-            x_values.append(
-                float(coord[0])
-            )
-
-            y_values.append(
-                float(coord[1])
-            )
-
-            z_values.append(
-                float(coord[2])
-            )
+            x_values.append(float(coord[0]))
+            y_values.append(float(coord[1]))
+            z_values.append(float(coord[2]))
 
             labels.append(
-                f"{residue.resname} "
-                f"{residue.id[1]}"
+                f"{residue.resname} {residue.id[1]}"
             )
 
         fig.add_trace(
-
             go.Scatter3d(
-
                 x=x_values,
-
                 y=y_values,
-
                 z=z_values,
-
                 mode="lines+markers",
-
                 name=f"Chain {chain_id}",
-
                 text=labels,
-
                 hovertemplate=(
-                    f"Chain {chain_id}"
-                    "<br>%{text}"
-                    "<extra></extra>"
+                    f"Chain {chain_id}<br>%{{text}}<extra></extra>"
                 ),
-
-                line=dict(
-                    color=color,
-                    width=5
-                ),
-
-                marker=dict(
-                    size=2,
-                    color=color
-                )
-
+                line={
+                    "color": color,
+                    "width": 5
+                },
+                marker={
+                    "size": 2,
+                    "color": color
+                }
             )
-
         )
 
     fig.update_layout(
-
         title=figure_title,
-
         height=520,
-
-        scene=dict(
-
-            xaxis_title="X (Å)",
-
-            yaxis_title="Y (Å)",
-
-            zaxis_title="Z (Å)",
-
-            aspectmode="data"
-
-        ),
-
-        margin=dict(
-            l=0,
-            r=0,
-            b=0,
-            t=50
-        )
-
+        scene={
+            "xaxis_title": "X (Å)",
+            "yaxis_title": "Y (Å)",
+            "zaxis_title": "Z (Å)",
+            "aspectmode": "data"
+        },
+        margin={
+            "l": 0,
+            "r": 0,
+            "b": 0,
+            "t": 50
+        }
     )
 
     return fig
 
 
 # =========================================================
-# 10. 분석 결과 출력 함수
+# 9. 공통 분석 결과 출력
 # =========================================================
 
-def display_result(result, chart_key):
+def display_result(result, key_prefix):
 
-    df = result["contacts"]
+    contacts_df = result["contacts"]
 
     col1, col2, col3, col4 = st.columns(4)
 
@@ -791,7 +603,7 @@ def display_result(result, chart_key):
 
     col2.metric(
         "접촉 아미노산 쌍",
-        f"{len(df):,}쌍"
+        f"{len(contacts_df):,}쌍"
     )
 
     col3.metric(
@@ -802,132 +614,90 @@ def display_result(result, chart_key):
     minimum = result["min_distance"]
 
     col4.metric(
-
         "최소 원자 간 거리",
-
-        (
-            f"{minimum:.2f} Å"
-            if minimum is not None
-            else "없음"
-        )
-
+        f"{minimum:.2f} Å" if minimum is not None else "없음"
     )
 
-    st.markdown(
-        "### 접촉 아미노산 목록"
-    )
+    st.markdown("### 접촉 아미노산 목록")
 
-    if df.empty:
+    if contacts_df.empty:
 
         st.warning(
-            "현재 거리 기준에서 접촉하는 "
-            "아미노산 쌍이 없습니다."
+            "설정한 거리 범위에서 접촉하는 아미노산 쌍이 없습니다."
         )
 
     else:
 
         st.dataframe(
-            df.head(100),
+            contacts_df.head(100),
             use_container_width=True,
-            hide_index=True
+            hide_index=True,
+            key=f"{key_prefix}_contacts_table"
         )
 
-        # 고유한 차트 ID 사용
-        fig = px.histogram(
-
-            df,
-
+        histogram = px.histogram(
+            contacts_df,
             x="최소 거리(Å)",
-
             nbins=20,
-
             title="접촉 아미노산 쌍의 최소 거리 분포",
-
             labels={
                 "최소 거리(Å)": "최소 거리 (Å)"
             }
-
         )
 
         st.plotly_chart(
-
-            fig,
-
+            histogram,
             use_container_width=True,
-
-            key=f"{chart_key}_distance_histogram"
-
+            key=f"{key_prefix}_distance_histogram"
         )
 
         st.download_button(
-
             label="접촉 아미노산 데이터 CSV 저장",
-
-            data=df.to_csv(
+            data=contacts_df.to_csv(
                 index=False,
                 encoding="utf-8-sig"
             ),
-
-            file_name=f"{chart_key}_contacts.csv",
-
+            file_name=f"{key_prefix}_contacts.csv",
             mime="text/csv",
-
-            key=f"{chart_key}_csv_download"
-
+            key=f"{key_prefix}_contacts_download"
         )
 
-    st.markdown(
-        "### 표면적 분석"
-    )
+    st.markdown("### 표면적 분석")
 
     area_df = pd.DataFrame({
-
         "분석 대상": [
-
             "TNF-α 단독",
-
             "항체 단독",
-
             "결합 복합체"
-
         ],
-
         "SASA (Å²)": [
-
             result["antigen_sasa"],
-
             result["antibody_sasa"],
-
             result["complex_sasa"]
-
         ]
-
     })
 
     st.dataframe(
         area_df,
         use_container_width=True,
-        hide_index=True
+        hide_index=True,
+        key=f"{key_prefix}_sasa_table"
     )
 
-    st.success(
-
+    st.info(
         f"가려진 전체 표면적(BSA): "
         f"{result['bsa']:.2f} Å²\n\n"
-
         f"계면 한쪽 기준 면적: "
         f"{result['interface_area']:.2f} Å²"
-
     )
 
     st.caption(
-        "SASA는 용매에 접근할 수 있는 원자 표면을 "
-        "수치적으로 근사한 값입니다."
+        "SASA는 원자 표면의 용매 접근 가능 부분을 수치적으로 근사한 값입니다."
     )
 
 
 # =========================================================
-# 11. 입력값 검증
+# 10. 체인 선택 검증
 # =========================================================
 
 def validate_chain_selection(
@@ -936,27 +706,15 @@ def validate_chain_selection(
     light_id
 ):
 
-    if antigen_id == heavy_id:
+    if len({antigen_id, heavy_id, light_id}) != 3:
 
         raise ValueError(
-            "TNF-α와 중쇄에 같은 체인을 선택했습니다."
-        )
-
-    if antigen_id == light_id:
-
-        raise ValueError(
-            "TNF-α와 경쇄에 같은 체인을 선택했습니다."
-        )
-
-    if heavy_id == light_id:
-
-        raise ValueError(
-            "중쇄와 경쇄에 같은 체인을 선택했습니다."
+            "TNF-α, 중쇄, 경쇄에는 서로 다른 체인을 지정해야 합니다."
         )
 
 
 # =========================================================
-# 12. 메인 타이틀
+# 11. 메인 화면 및 사이드바
 # =========================================================
 
 st.markdown(
@@ -968,85 +726,49 @@ st.markdown(
 
 st.markdown(
     '<div class="subtitle">'
-    'TNF-α 항체 후보의 구조적 적합성을 '
-    '수학적으로 분석하는 프로그램'
+    'TNF-α 항체 후보의 구조적 특성을 수학적으로 분석하는 프로그램'
     '</div>',
     unsafe_allow_html=True
 )
 
 st.markdown("---")
 
-
-# =========================================================
-# 13. 사이드바 분석 설정
-# =========================================================
-
-st.sidebar.title(
-    "⚙️ 분석 설정"
-)
+st.sidebar.title("⚙️ 분석 설정")
 
 cutoff = st.sidebar.slider(
-
     "접촉 판정 거리 (Å)",
-
-    min_value=2.0,
-
-    max_value=10.0,
-
-    value=5.0,
-
-    step=0.5,
-
+    2.0,
+    10.0,
+    5.0,
+    0.5,
     key="global_cutoff"
-
 )
 
 surface_points = st.sidebar.slider(
-
     "표면 계산 점 개수",
-
-    min_value=50,
-
-    max_value=300,
-
-    value=100,
-
-    step=50,
-
+    50,
+    300,
+    100,
+    50,
     key="global_surface_points"
-
 )
 
 st.sidebar.caption(
-    "표면 계산 점이 많을수록 근사가 세밀해질 수 있지만 "
-    "계산 시간도 길어집니다."
+    "표면 계산 점이 많을수록 표면적 근사가 세밀해질 수 있지만 "
+    "계산 시간이 늘어납니다."
 )
 
 st.sidebar.markdown("---")
 
-st.sidebar.write(
-    "**기준 항체: Infliximab**"
-)
-
-st.sidebar.write(
-    "**기준 PDB: 4G3Y**"
-)
-
-st.sidebar.write(
-    "TNF-α: Chain C"
-)
-
-st.sidebar.write(
-    "중쇄: Chain H"
-)
-
-st.sidebar.write(
-    "경쇄: Chain L"
-)
+st.sidebar.write("**기준 항체: Infliximab**")
+st.sidebar.write("**기준 PDB: 4G3Y**")
+st.sidebar.write("TNF-α: Chain C")
+st.sidebar.write("중쇄: Chain H")
+st.sidebar.write("경쇄: Chain L")
 
 
 # =========================================================
-# 14. 기준 항체 자동 분석
+# 12. 기준 항체 분석
 # =========================================================
 
 try:
@@ -1055,23 +777,17 @@ try:
         "기준 항체의 구조를 분석하고 있습니다..."
     ):
 
-        reference_text = download_reference()
+        reference_text = download_reference_pdb()
 
         reference_result = analyze_complex(
-
             reference_text,
-
             REFERENCE_ANTIGEN,
-
             [
                 REFERENCE_HEAVY,
                 REFERENCE_LIGHT
             ],
-
             cutoff,
-
             surface_points
-
         )
 
 except Exception as error:
@@ -1084,19 +800,14 @@ except Exception as error:
 
 
 # =========================================================
-# 15. 탭 구성
+# 13. 탭 구성
 # =========================================================
 
 tab1, tab2, tab3, tab4 = st.tabs([
-
     "① 기준 항체 분석",
-
     "② 가상 항체 후보 등록",
-
     "③ 구조 비교 평가",
-
     "④ 수학적 분석"
-
 ])
 
 
@@ -1106,13 +817,10 @@ tab1, tab2, tab3, tab4 = st.tabs([
 
 with tab1:
 
-    st.subheader(
-        "기준 항체: Infliximab"
-    )
+    st.subheader("기준 항체: Infliximab")
 
     st.write(
-        "실제 TNF-α와 인플릭시맙 Fab의 "
-        "결합 구조를 기준 데이터로 사용합니다."
+        "실제 TNF-α와 인플릭시맙 Fab의 결합 구조를 기준 데이터로 사용합니다."
     )
 
     st.markdown(
@@ -1120,90 +828,63 @@ with tab1:
         "(https://www.rcsb.org/structure/4G3Y)"
     )
 
-    st.markdown(
-        "### 체인 구성"
-    )
-
     chain_df = pd.DataFrame({
-
-        "체인": [
-            "H",
-            "L",
-            "C"
-        ],
-
+        "체인": ["H", "L", "C"],
         "구성": [
             "항체 중쇄",
             "항체 경쇄",
             "TNF-α"
         ],
-
         "역할": [
             "항원 결합에 참여",
             "항원 결합에 참여",
             "항원"
         ]
-
     })
+
+    st.markdown("### 체인 구성")
 
     st.dataframe(
         chain_df,
         use_container_width=True,
-        hide_index=True
+        hide_index=True,
+        key="reference_chain_table"
     )
 
-    st.markdown(
-        "### 기준 항체의 3차원 구조"
-    )
-
-    fig = make_3d_figure(
-
+    structure_fig = make_3d_figure(
         reference_text,
-
         {
             "C": "#38BDF8",
             "H": "#F59E0B",
             "L": "#10B981"
         },
-
         "Infliximab - TNF-α"
-
     )
+
+    st.markdown("### 기준 항체의 3차원 구조")
 
     st.plotly_chart(
-
-        fig,
-
+        structure_fig,
         use_container_width=True,
-
         key="reference_structure_3d"
-
     )
 
-    st.markdown(
-        "### 기준 항체 분석 결과"
-    )
+    st.markdown("### 기준 항체 분석 결과")
 
     display_result(
         reference_result,
         "reference"
     )
 
-    with st.expander(
-        "기준 항체의 아미노산 서열 확인"
-    ):
+    with st.expander("기준 항체의 아미노산 서열 확인"):
 
-        st.write(
-            "중쇄 H"
-        )
+        st.write("중쇄 H")
 
         st.code(
             reference_result["sequences"]["H"]
         )
 
-        st.write(
-            "경쇄 L"
-        )
+        st.write("경쇄 L")
 
         st.code(
             reference_result["sequences"]["L"]
@@ -1216,94 +897,68 @@ with tab1:
 
 with tab2:
 
-    st.subheader(
-        "가상 항체 후보 설계 및 등록"
-    )
+    st.subheader("가상 항체 후보 설계 및 등록")
 
     st.write(
-        "가상 항체의 서열과 TNF-α 복합체 PDB 구조를 "
-        "등록하여 구조적 특징을 평가합니다."
+        "가상 항체의 중쇄·경쇄 서열과 TNF-α 복합체 PDB 구조를 "
+        "등록하여 분석합니다."
     )
 
     candidate_name = st.text_input(
-
         "가상 항체 후보 이름",
-
         value="Candidate 01",
-
         key="candidate_name_input"
-
     )
 
-    st.markdown(
-        "## ① 가상 항체 서열 입력"
-    )
+    st.markdown("### ① 가상 항체 서열 입력")
 
     candidate_heavy_sequence = st.text_area(
-
         "가상 항체 중쇄 서열",
-
-        placeholder=(
-            "아미노산 1문자 코드를 입력하세요. "
-            "예: EVQLVESGG..."
-        ),
-
+        placeholder="아미노산 1문자 코드를 입력하세요. 예: EVQLVESGG...",
         height=100,
-
         key="candidate_heavy_sequence_input"
-
     )
 
     candidate_light_sequence = st.text_area(
-
         "가상 항체 경쇄 서열",
-
-        placeholder=(
-            "아미노산 1문자 코드를 입력하세요. "
-            "예: DILLTQSP..."
-        ),
-
+        placeholder="아미노산 1문자 코드를 입력하세요. 예: DILLTQSP...",
         height=100,
-
         key="candidate_light_sequence_input"
-
     )
 
     st.caption(
-        "가능하면 PDB 구조에 포함된 중쇄·경쇄와 "
-        "동일한 서열 범위를 입력하세요. "
-        "서열만으로 3차원 구조가 자동 생성되지는 않습니다."
+        "가능하면 PDB 구조에 포함된 중쇄·경쇄와 같은 서열 범위를 입력하세요. "
+        "서열 입력만으로 3차원 구조가 자동 생성되지는 않습니다."
     )
 
     st.divider()
 
-    st.markdown(
-        "## ② 가상 항체의 복합체 구조 업로드"
-    )
+    st.markdown("### ② 가상 항체의 복합체 구조 업로드")
 
     candidate_file = st.file_uploader(
-
         "후보 항체와 TNF-α가 함께 들어 있는 PDB 파일",
-
         type=["pdb", "ent"],
-
         key="candidate_pdb_upload",
-
         help=(
-            "TNF-α, 항체 중쇄, 항체 경쇄의 "
-            "원자 좌표가 함께 포함된 PDB 파일을 사용하세요."
+            "TNF-α, 항체 중쇄, 항체 경쇄의 좌표가 "
+            "같은 PDB 파일에 포함되어야 합니다."
         )
-
     )
 
-    if candidate_file is not None:
+    if candidate_file is None:
 
-        candidate_text = candidate_file.getvalue().decode(
-            "utf-8",
-            errors="replace"
+        st.info(
+            "후보 구조의 PDB 파일을 업로드하면 구조 평가를 진행할 수 있습니다."
         )
 
+    else:
+
         try:
+
+            candidate_text = candidate_file.getvalue().decode(
+                "utf-8",
+                errors="replace"
+            )
 
             candidate_model = parse_structure(
                 candidate_text
@@ -1313,225 +968,168 @@ with tab2:
                 candidate_model
             )
 
+            if len(candidate_chains) < 3:
+
+                raise ValueError(
+                    "TNF-α, 중쇄, 경쇄를 분석하려면 "
+                    "PDB 파일에 단백질 체인이 최소 3개 필요합니다."
+                )
+
             st.success(
-                f"PDB 파일을 읽었습니다. "
-                f"확인된 체인: {candidate_chains}"
+                f"PDB 파일을 읽었습니다. 확인된 체인: {candidate_chains}"
             )
 
-            st.markdown(
-                "## ③ 체인 지정"
-            )
+            st.markdown("### ③ 체인 지정")
 
             st.caption(
-                "체인 ID는 업로드한 PDB 파일에 표시된 "
-                "실제 ID를 기준으로 선택하세요."
+                "PDB 파일에 실제로 표시된 체인 ID를 기준으로 선택하세요."
             )
 
             antigen_default = (
-
                 candidate_chains.index("C")
-
                 if "C" in candidate_chains
-
                 else 0
-
             )
 
             candidate_antigen = st.selectbox(
-
                 "TNF-α 체인",
-
                 candidate_chains,
-
                 index=antigen_default,
-
                 key="candidate_antigen_select"
-
             )
 
             antibody_choices = [
-
-                chain
-
-                for chain in candidate_chains
-
-                if chain != candidate_antigen
-
+                c for c in candidate_chains
+                if c != candidate_antigen
             ]
 
-            if len(antibody_choices) < 2:
+            heavy_default = (
+                antibody_choices.index("H")
+                if "H" in antibody_choices
+                else 0
+            )
 
-                st.error(
-                    "중쇄와 경쇄를 선택하려면 "
-                    "항체 체인이 두 개 이상 필요합니다."
-                )
+            candidate_heavy = st.selectbox(
+                "항체 중쇄",
+                antibody_choices,
+                index=heavy_default,
+                key="candidate_heavy_select"
+            )
 
-            else:
+            light_choices = [
+                c for c in antibody_choices
+                if c != candidate_heavy
+            ]
 
-                heavy_default = (
+            light_default = (
+                light_choices.index("L")
+                if "L" in light_choices
+                else 0
+            )
 
-                    antibody_choices.index("H")
+            candidate_light = st.selectbox(
+                "항체 경쇄",
+                light_choices,
+                index=light_default,
+                key="candidate_light_select"
+            )
 
-                    if "H" in antibody_choices
+            st.markdown("### ④ 후보 구조 분석")
 
-                    else 0
+            if st.button(
+                "가상 항체 구조 평가하기",
+                type="primary",
+                key="evaluate_candidate_button"
+            ):
 
-                )
+                try:
 
-                candidate_heavy = st.selectbox(
+                    validate_chain_selection(
+                        candidate_antigen,
+                        candidate_heavy,
+                        candidate_light
+                    )
 
-                    "항체 중쇄",
+                    clean_heavy = clean_sequence(
+                        candidate_heavy_sequence
+                    )
 
-                    antibody_choices,
+                    clean_light = clean_sequence(
+                        candidate_light_sequence
+                    )
 
-                    index=heavy_default,
+                    if not clean_heavy or not clean_light:
 
-                    key="candidate_heavy_select"
+                        raise ValueError(
+                            "중쇄와 경쇄 아미노산 서열을 모두 입력하세요."
+                        )
 
-                )
+                    with st.spinner(
+                        "가상 항체의 구조를 분석하고 있습니다..."
+                    ):
 
-                light_choices = [
-
-                    chain
-
-                    for chain in antibody_choices
-
-                    if chain != candidate_heavy
-
-                ]
-
-                light_default = (
-
-                    light_choices.index("L")
-
-                    if "L" in light_choices
-
-                    else 0
-
-                )
-
-                candidate_light = st.selectbox(
-
-                    "항체 경쇄",
-
-                    light_choices,
-
-                    index=light_default,
-
-                    key="candidate_light_select"
-
-                )
-
-                st.markdown(
-                    "## ④ 후보 구조 분석"
-                )
-
-                if st.button(
-
-                    "가상 항체 구조 평가하기",
-
-                    type="primary",
-
-                    key="evaluate_candidate_button"
-
-                ):
-
-                    try:
-
-                        validate_chain_selection(
-
+                        candidate_result = analyze_complex(
+                            candidate_text,
                             candidate_antigen,
-
-                            candidate_heavy,
-
-                            candidate_light
-
+                            [
+                                candidate_heavy,
+                                candidate_light
+                            ],
+                            cutoff,
+                            surface_points
                         )
 
-                        clean_heavy = clean_sequence(
-                            candidate_heavy_sequence
-                        )
+                    st.session_state["candidate_result"] = {
 
-                        clean_light = clean_sequence(
-                            candidate_light_sequence
-                        )
+                        "name": candidate_name,
 
-                        if not clean_heavy or not clean_light:
+                        "result": candidate_result,
 
-                            raise ValueError(
-                                "중쇄와 경쇄의 아미노산 서열을 "
-                                "모두 입력하세요."
-                            )
+                        "pdb_text": candidate_text,
 
-                        with st.spinner(
-                            "가상 항체의 구조를 분석하고 있습니다..."
-                        ):
+                        "file_name": candidate_file.name,
 
-                            candidate_result = analyze_complex(
+                        "antigen": candidate_antigen,
 
-                                candidate_text,
+                        "heavy": candidate_heavy,
 
-                                candidate_antigen,
+                        "light": candidate_light,
 
-                                [
-                                    candidate_heavy,
-                                    candidate_light
-                                ],
+                        "heavy_input": clean_heavy,
 
-                                cutoff,
+                        "light_input": clean_light,
 
-                                surface_points
+                        "cutoff": float(cutoff),
 
-                            )
+                        "surface_points": int(surface_points)
 
-                        st.session_state[
-                            "candidate_result"
-                        ] = {
+                    }
 
-                            "name": candidate_name,
+                    st.success(
+                        "가상 항체 분석이 완료되었습니다."
+                    )
 
-                            "result": candidate_result,
+                except Exception as error:
 
-                            "pdb_text": candidate_text,
+                    st.error(
+                        f"후보 구조 분석 실패: {error}"
+                    )
 
-                            "antigen": candidate_antigen,
+        except Exception as error:
 
-                            "heavy": candidate_heavy,
-
-                            "light": candidate_light,
-
-                            "heavy_input": clean_heavy,
-
-                            "light_input": clean_light
-
-                        }
-
-                        st.success(
-                            "가상 항체 분석이 완료되었습니다."
-                        )
-
-                    except Exception as error:
-
-                        st.error(
-                            f"분석 실패: {error}"
-                        )
-
-    else:
-
-        st.info(
-            "후보 구조의 PDB 파일을 업로드하면 "
-            "구조 평가를 진행할 수 있습니다."
-        )
+            st.error(
+                f"PDB 파일을 읽거나 체인을 확인하지 못했습니다: {error}"
+            )
 
     # -----------------------------------------------------
-    # 등록된 후보의 분석 결과
+    # 등록된 후보 결과 표시
     # -----------------------------------------------------
 
     if "candidate_result" in st.session_state:
 
-        saved = st.session_state[
-            "candidate_result"
-        ]
+        saved = st.session_state["candidate_result"]
+
+        candidate_result = saved["result"]
 
         st.divider()
 
@@ -1539,55 +1137,33 @@ with tab2:
             f"### 등록된 후보: {saved['name']}"
         )
 
-        candidate_result = saved["result"]
-
-        st.markdown(
-            "#### 서열 일치도 확인"
+        st.caption(
+            f"업로드 파일: {saved['file_name']}"
         )
 
-        structure_heavy = (
-            candidate_result["sequences"][
-                saved["heavy"]
-            ]
-        )
-
-        structure_light = (
-            candidate_result["sequences"][
-                saved["light"]
-            ]
-        )
+        st.markdown("#### 서열 일치도 확인")
 
         heavy_identity = compare_sequences(
-
             saved["heavy_input"],
-
-            structure_heavy
-
+            candidate_result["sequences"][saved["heavy"]]
         )
 
         light_identity = compare_sequences(
-
             saved["light_input"],
-
-            structure_light
-
+            candidate_result["sequences"][saved["light"]]
         )
 
         c1, c2 = st.columns(2)
 
-        if heavy_identity:
+        if heavy_identity is not None:
 
             c1.metric(
-
                 "중쇄 서열 일치도",
-
                 f"{heavy_identity[0]:.1f}%"
-
             )
 
             c1.caption(
-                f"정렬 범위 피복률: "
-                f"{heavy_identity[1]:.1f}%"
+                f"정렬 범위 피복률: {heavy_identity[1]:.1f}%"
             )
 
         else:
@@ -1596,19 +1172,15 @@ with tab2:
                 "중쇄 서열 비교가 불가능합니다."
             )
 
-        if light_identity:
+        if light_identity is not None:
 
             c2.metric(
-
                 "경쇄 서열 일치도",
-
                 f"{light_identity[0]:.1f}%"
-
             )
 
             c2.caption(
-                f"정렬 범위 피복률: "
-                f"{light_identity[1]:.1f}%"
+                f"정렬 범위 피복률: {light_identity[1]:.1f}%"
             )
 
         else:
@@ -1618,47 +1190,31 @@ with tab2:
             )
 
         st.caption(
-            "서열 일치도는 입력한 서열과 PDB 구조의 "
-            "서열이 일치하는지 확인하는 지표입니다."
-        )
-
-        st.markdown(
-            "#### 후보의 3차원 구조"
+            "서열 일치도는 입력 서열과 PDB 구조에 기록된 서열의 "
+            "일치 여부를 확인하는 지표입니다."
         )
 
         candidate_colors = {
-
             saved["antigen"]: "#38BDF8",
-
             saved["heavy"]: "#F59E0B",
-
             saved["light"]: "#10B981"
-
         }
 
-        fig = make_3d_figure(
-
+        candidate_fig = make_3d_figure(
             saved["pdb_text"],
-
             candidate_colors,
-
             saved["name"]
-
         )
+
+        st.markdown("#### 후보의 3차원 구조")
 
         st.plotly_chart(
-
-            fig,
-
+            candidate_fig,
             use_container_width=True,
-
             key="candidate_structure_3d"
-
         )
 
-        st.markdown(
-            "#### 후보의 구조 분석 결과"
-        )
+        st.markdown("#### 후보 구조 분석 결과")
 
         display_result(
             candidate_result,
@@ -1667,7 +1223,7 @@ with tab2:
 
 
 # =========================================================
-# TAB 3. 기준 항체와 가상 후보 비교
+# TAB 3. 기준 항체와 후보 비교
 # =========================================================
 
 with tab3:
@@ -1679,249 +1235,157 @@ with tab3:
     if "candidate_result" not in st.session_state:
 
         st.warning(
-            "먼저 ② 가상 항체 후보 등록 메뉴에서 "
-            "후보 구조를 분석하세요."
+            "먼저 ② 가상 항체 후보 등록 메뉴에서 후보 구조를 분석하세요."
         )
 
     else:
 
-        saved = st.session_state[
-            "candidate_result"
-        ]
+        saved = st.session_state["candidate_result"]
 
         candidate_result = saved["result"]
 
-        reference_df = reference_result["contacts"]
+        if (
+            saved["cutoff"] != float(cutoff)
+            or saved["surface_points"] != int(surface_points)
+        ):
 
-        candidate_df = candidate_result["contacts"]
+            st.warning(
+                "분석 설정이 변경되었습니다. 후보 탭에서 "
+                "'가상 항체 구조 평가하기'를 다시 눌러 "
+                "기준 항체와 같은 조건으로 후보를 재분석하세요."
+            )
 
-        st.markdown(
-            f"### Infliximab vs {saved['name']}"
-        )
+        else:
 
-        st.caption(
-            "기준 항체와 후보 항체에 동일한 "
-            "접촉 거리 기준과 표면 계산 설정을 적용합니다."
-        )
+            reference_df = reference_result["contacts"]
 
-        # 비교 표 작성
+            candidate_df = candidate_result["contacts"]
 
-        comparison_rows = [
+            st.markdown(
+                f"### Infliximab vs {saved['name']}"
+            )
 
-            [
+            st.caption(
+                "두 구조에 동일한 거리 기준과 표면 계산 점 개수를 적용했습니다."
+            )
 
-                "접촉 원자쌍 수",
-
-                reference_result["atom_pairs"],
-
-                candidate_result["atom_pairs"]
-
-            ],
-
-            [
-
-                "접촉 아미노산 쌍 수",
-
-                len(reference_df),
-
-                len(candidate_df)
-
-            ],
-
-            [
-
-                "TNF-α SASA (Å²)",
-
-                reference_result["antigen_sasa"],
-
-                candidate_result["antigen_sasa"]
-
-            ],
-
-            [
-
-                "항체 SASA (Å²)",
-
-                reference_result["antibody_sasa"],
-
-                candidate_result["antibody_sasa"]
-
-            ],
-
-            [
-
-                "결합 계면 면적 (Å²)",
-
-                reference_result["interface_area"],
-
-                candidate_result["interface_area"]
-
-            ],
-
-            [
-
-                "최소 원자 간 거리 (Å)",
-
-                reference_result["min_distance"],
-
-                candidate_result["min_distance"]
-
-            ]
-
-        ]
-
-        comparison_df = pd.DataFrame(
-
-            comparison_rows,
-
-            columns=[
-
-                "평가 지표",
-
-                "기준 항체",
-
-                "가상 항체"
-
-            ]
-
-        )
-
-        st.dataframe(
-
-            comparison_df,
-
-            use_container_width=True,
-
-            hide_index=True
-
-        )
-
-        st.markdown(
-            "### 결합 계면 면적 비교"
-        )
-
-        area_fig = go.Figure()
-
-        area_fig.add_trace(
-
-            go.Bar(
-
-                x=[
+            comparison_df = pd.DataFrame(
+                [
+                    [
+                        "접촉 원자쌍 수",
+                        reference_result["atom_pairs"],
+                        candidate_result["atom_pairs"]
+                    ],
+                    [
+                        "접촉 아미노산 쌍 수",
+                        len(reference_df),
+                        len(candidate_df)
+                    ],
+                    [
+                        "TNF-α SASA (Å²)",
+                        reference_result["antigen_sasa"],
+                        candidate_result["antigen_sasa"]
+                    ],
+                    [
+                        "항체 SASA (Å²)",
+                        reference_result["antibody_sasa"],
+                        candidate_result["antibody_sasa"]
+                    ],
+                    [
+                        "결합 계면 면적 (Å²)",
+                        reference_result["interface_area"],
+                        candidate_result["interface_area"]
+                    ],
+                    [
+                        "최소 원자 간 거리 (Å)",
+                        reference_result["min_distance"],
+                        candidate_result["min_distance"]
+                    ]
+                ],
+                columns=[
+                    "평가 지표",
                     "기준 항체",
                     "가상 항체"
-                ],
-
-                y=[
-
-                    reference_result["interface_area"],
-
-                    candidate_result["interface_area"]
-
-                ],
-
-                text=[
-
-                    f"{reference_result['interface_area']:.1f}",
-
-                    f"{candidate_result['interface_area']:.1f}"
-
-                ],
-
-                textposition="auto",
-
-                name="결합 계면 면적"
-
+                ]
             )
 
-        )
+            st.dataframe(
+                comparison_df,
+                use_container_width=True,
+                hide_index=True,
+                key="comparison_metrics_table"
+            )
 
-        area_fig.update_layout(
+            area_fig = go.Figure()
 
-            title="항체별 결합 계면 면적",
+            area_fig.add_trace(
+                go.Bar(
+                    x=["기준 항체", "가상 항체"],
+                    y=[
+                        reference_result["interface_area"],
+                        candidate_result["interface_area"]
+                    ],
+                    text=[
+                        f"{reference_result['interface_area']:.1f}",
+                        f"{candidate_result['interface_area']:.1f}"
+                    ],
+                    textposition="auto",
+                    name="결합 계면 면적"
+                )
+            )
 
-            yaxis_title="면적 (Å²)",
+            area_fig.update_layout(
+                title="항체별 결합 계면 면적",
+                yaxis_title="면적 (Å²)",
+                height=400
+            )
 
-            height=400
+            st.plotly_chart(
+                area_fig,
+                use_container_width=True,
+                key="comparison_area_chart"
+            )
 
-        )
+            distance_fig = go.Figure()
 
-        st.plotly_chart(
+            if not reference_df.empty:
 
-            area_fig,
-
-            use_container_width=True,
-
-            key="comparison_area_chart"
-
-        )
-
-        st.markdown(
-            "### 접촉 거리 분포 비교"
-        )
-
-        distance_fig = go.Figure()
-
-        if not reference_df.empty:
-
-            distance_fig.add_trace(
-
-                go.Histogram(
-
-                    x=reference_df["최소 거리(Å)"],
-
-                    name="기준 항체",
-
-                    opacity=0.65
-
+                distance_fig.add_trace(
+                    go.Histogram(
+                        x=reference_df["최소 거리(Å)"],
+                        name="기준 항체",
+                        opacity=0.65
+                    )
                 )
 
-            )
+            if not candidate_df.empty:
 
-        if not candidate_df.empty:
-
-            distance_fig.add_trace(
-
-                go.Histogram(
-
-                    x=candidate_df["최소 거리(Å)"],
-
-                    name="가상 항체",
-
-                    opacity=0.65
-
+                distance_fig.add_trace(
+                    go.Histogram(
+                        x=candidate_df["최소 거리(Å)"],
+                        name="가상 항체",
+                        opacity=0.65
+                    )
                 )
 
+            distance_fig.update_layout(
+                barmode="overlay",
+                title="접촉 아미노산 쌍의 최소 거리 분포",
+                xaxis_title="거리 (Å)",
+                yaxis_title="아미노산 쌍 수",
+                height=400
             )
 
-        distance_fig.update_layout(
+            st.plotly_chart(
+                distance_fig,
+                use_container_width=True,
+                key="comparison_distance_chart"
+            )
 
-            barmode="overlay",
-
-            title="접촉 아미노산 쌍의 최소 거리 분포",
-
-            xaxis_title="거리 (Å)",
-
-            yaxis_title="아미노산 쌍 수",
-
-            height=400
-
-        )
-
-        st.plotly_chart(
-
-            distance_fig,
-
-            use_container_width=True,
-
-            key="comparison_distance_chart"
-
-        )
-
-        st.info(
-            "접촉 수와 계면 면적은 구조적 비교 지표입니다. "
-            "이 값만으로 실제 결합 친화도나 치료 효과를 "
-            "판정할 수는 없습니다."
-        )
+            st.info(
+                "접촉 원자 수와 계면 면적은 구조적 비교 지표입니다. "
+                "이 값만으로 실제 결합 친화도나 치료 효과를 판정할 수는 없습니다."
+            )
 
 
 # =========================================================
@@ -1935,12 +1399,11 @@ with tab4:
     )
 
     st.write(
-        "실제 단백질 구조에서 계산한 결과와 "
-        "고등학교 미적분 개념을 연결합니다."
+        "실제 단백질 구조 분석 결과와 고등학교 미적분 개념을 연결합니다."
     )
 
     # -----------------------------------------------------
-    # ① 정적분
+    # ① 정적분: 2차원 단면 넓이 모형
     # -----------------------------------------------------
 
     st.divider()
@@ -1950,84 +1413,59 @@ with tab4:
     )
 
     st.write(
-        "실제 단백질의 SASA는 원자 표면을 작은 점으로 "
-        "나누어 노출된 면적을 합산하여 근사합니다. "
-        "이는 정적분의 누적 원리와 연결됩니다."
-    )
-
-    st.latex(
-        r"A \approx \sum_{i=1}^{n}\Delta A_i"
+        "실제 SASA 계산은 원자 표면에서 용매에 노출된 부분을 "
+        "수치적으로 합산합니다. 아래 그래프는 적분의 누적 원리를 "
+        "보여주는 별도의 2차원 모형입니다."
     )
 
     st.warning(
-        "아래 계산은 실제 단백질 계면 면적이 아니라 "
-        "정적분의 원리를 설명하기 위한 2차원 가상 모형입니다."
+        "아래 단면 넓이는 실제 단백질의 계면 면적이 아닙니다. "
+        "실제 표면적은 위의 SASA 분석 결과를 확인하세요."
     )
 
     c1, c2, c3 = st.columns(3)
 
     with c1:
 
-        L = st.slider(
-
+        length = st.slider(
             "단면 길이 L",
-
             2.0,
-
             12.0,
-
             8.0,
-
             0.5,
-
             key="integral_length"
-
         )
 
     with c2:
 
-        h = st.slider(
-
+        height = st.slider(
             "단면의 최대 높이 h",
-
             0.5,
-
             5.0,
-
             2.0,
-
             0.1,
-
             key="integral_height"
-
         )
 
     with c3:
 
         remaining = st.slider(
-
             "결합 후 남은 넓이 비율",
-
             0.1,
-
             1.0,
-
             0.6,
-
             0.05,
-
             key="integral_remaining"
-
         )
 
     x = np.linspace(
         0,
-        L,
+        length,
         501
     )
 
     y_before = (
-        4 * h * x * (L - x) / L**2
+        4 * height * x * (length - x) / length**2
     )
 
     y_after = (
@@ -2036,130 +1474,83 @@ with tab4:
 
     dx = np.diff(x)
 
-    # 사다리꼴 공식으로 정적분 근사
-
-    area_before = np.sum(
-
-        (
-            y_before[:-1]
-            + y_before[1:]
+    # 사다리꼴 넓이의 합으로 정적분 근사
+    area_before = float(
+        np.sum(
+            (y_before[:-1] + y_before[1:]) / 2 * dx
         )
-        / 2
-        * dx
-
     )
 
-    area_after = np.sum(
-
-        (
-            y_after[:-1]
-            + y_after[1:]
+    area_after = float(
+        np.sum(
+            (y_after[:-1] + y_after[1:]) / 2 * dx
         )
-        / 2
-        * dx
-
     )
 
     integral_fig = go.Figure()
 
     integral_fig.add_trace(
-
         go.Scatter(
-
             x=x,
-
             y=y_before,
-
             mode="lines",
-
             fill="tozeroy",
-
-            name="결합 전"
-
+            name="결합 전 모형"
         )
-
     )
 
     integral_fig.add_trace(
-
         go.Scatter(
-
             x=x,
-
             y=y_after,
-
             mode="lines",
-
             fill="tozeroy",
-
             name="결합 후 가상 모형"
-
         )
-
     )
 
     integral_fig.update_layout(
-
         title="정적분을 이용한 단면 넓이 근사",
-
         xaxis_title="위치 x",
-
         yaxis_title="높이 f(x)",
-
         height=400
-
     )
 
     st.plotly_chart(
-
         integral_fig,
-
         use_container_width=True,
-
         key="integral_area_chart"
-
     )
 
     c1, c2, c3 = st.columns(3)
 
     c1.metric(
-
         "결합 전 넓이",
-
         f"{area_before:.3f}"
-
     )
 
     c2.metric(
-
         "결합 후 넓이",
-
         f"{area_after:.3f}"
-
     )
 
     c3.metric(
-
         "감소한 넓이",
-
         f"{area_before - area_after:.3f}"
-
     )
 
     st.latex(
-
-        r"A=\int_0^L"
+        r"A=\int_0^L "
         r"\frac{4hx(L-x)}{L^2}\,dx"
         r"=\frac{2hL}{3}"
-
     )
 
     st.caption(
-        "결합 후 남은 넓이 비율은 사용자가 정한 가정값입니다."
+        "결합 후 남은 넓이 비율은 사용자가 설정한 가정값입니다."
     )
 
     # -----------------------------------------------------
-    # ② 미분
+    # ② 미분: 기준 거리와 후보 거리의 차이 함수
     # -----------------------------------------------------
 
     st.divider()
@@ -2169,14 +1560,14 @@ with tab4:
     )
 
     st.write(
-        "기준 항체와 가상 항체의 접촉 아미노산 쌍에 대한 "
+        "기준 항체와 가상 항체에서 접촉 아미노산 쌍의 "
         "최소 거리 중앙값을 비교합니다."
     )
 
     st.info(
-        "이 함수는 실제 분자 결합 에너지가 아니라 "
-        "기준 항체의 거리 중앙값과 비교 대상의 거리 차이를 "
-        "표현하는 수학적 함수입니다."
+        "이 함수는 실제 분자 결합 에너지가 아니라, "
+        "후보의 거리 중앙값이 기준값에서 얼마나 벗어나는지를 "
+        "나타내는 수학적 모형입니다."
     )
 
     st.latex(
@@ -2191,14 +1582,16 @@ with tab4:
         reference_result["median_distance"]
     )
 
+    candidate_saved = st.session_state.get(
+        "candidate_result"
+    )
+
     candidate_median = None
 
-    if "candidate_result" in st.session_state:
+    if candidate_saved is not None:
 
         candidate_median = (
-            st.session_state[
-                "candidate_result"
-            ]["result"]["median_distance"]
+            candidate_saved["result"]["median_distance"]
         )
 
     if (
@@ -2207,8 +1600,7 @@ with tab4:
     ):
 
         st.warning(
-            "기준 항체와 가상 항체 모두 "
-            "접촉 아미노산 쌍이 있어야 분석할 수 있습니다."
+            "기준 항체와 가상 항체 모두 접촉 아미노산 쌍이 있어야 분석할 수 있습니다."
         )
 
     else:
@@ -2216,39 +1608,28 @@ with tab4:
         c1, c2 = st.columns(2)
 
         c1.metric(
-
             "기준 항체 거리 중앙값",
-
             f"{reference_median:.3f} Å"
-
         )
 
         c2.metric(
-
             "가상 항체 거리 중앙값",
-
             f"{candidate_median:.3f} Å"
-
         )
 
         x_min = max(
-
-            0,
-
+            0.0,
             min(
                 reference_median,
                 candidate_median
-            ) - 2
-
+            ) - 2.0
         )
 
         x_max = (
-
             max(
                 reference_median,
                 candidate_median
-            ) + 2
-
+            ) + 2.0
         )
 
         xx = np.linspace(
@@ -2257,15 +1638,15 @@ with tab4:
             400
         )
 
-        D = (
+        distance_difference = (
             xx - reference_median
         )**2
 
-        D_candidate = (
+        candidate_function_value = (
             candidate_median - reference_median
         )**2
 
-        derivative_candidate = (
+        candidate_derivative = (
             2 * (
                 candidate_median
                 - reference_median
@@ -2275,104 +1656,65 @@ with tab4:
         derivative_fig = go.Figure()
 
         derivative_fig.add_trace(
-
             go.Scatter(
-
                 x=xx,
-
-                y=D,
-
+                y=distance_difference,
                 mode="lines",
-
                 name="D(x)"
-
             )
-
         )
 
         derivative_fig.add_trace(
-
             go.Scatter(
-
                 x=[candidate_median],
-
-                y=[D_candidate],
-
+                y=[candidate_function_value],
                 mode="markers",
-
-                marker=dict(
-                    size=12,
-                    color="#F59E0B"
-                ),
-
-                name="가상 항체 위치"
-
+                marker={"size": 12},
+                name="가상 항체의 거리 중앙값"
             )
-
         )
 
         derivative_fig.add_vline(
-
             x=reference_median,
-
             line_dash="dash",
-
             annotation_text="기준 항체 거리"
-
         )
 
         derivative_fig.update_layout(
-
             title="기준 항체와 후보의 거리 차이 함수",
-
             xaxis_title="거리 x (Å)",
-
             yaxis_title="거리 차이의 제곱",
-
             height=400
-
         )
 
         st.plotly_chart(
-
             derivative_fig,
-
             use_container_width=True,
-
             key="derivative_distance_chart"
-
         )
 
         c1, c2 = st.columns(2)
 
         c1.metric(
-
             "거리 차이 함수값",
-
-            f"{D_candidate:.4f}"
-
+            f"{candidate_function_value:.4f}"
         )
 
         c2.metric(
-
             "도함수 값",
-
-            f"{derivative_candidate:.4f}"
-
+            f"{candidate_derivative:.4f}"
         )
 
-        if derivative_candidate > 0:
+        if candidate_derivative > 0:
 
             st.write(
-                "가상 항체의 거리 중앙값이 "
-                "기준 항체보다 큰 쪽에 있습니다."
+                "후보의 거리 중앙값이 기준 거리보다 큰 쪽에 있습니다."
             )
 
-        elif derivative_candidate < 0:
+        elif candidate_derivative < 0:
 
             st.write(
-                "가상 항체의 거리 중앙값이 "
-                "기준 항체보다 작은 쪽에 있습니다."
+                "후보의 거리 중앙값이 기준 거리보다 작은 쪽에 있습니다."
             )
 
         else:
@@ -2382,13 +1724,13 @@ with tab4:
             )
 
         st.caption(
-            "도함수는 기준 거리에서 벗어나는 방향을 나타냅니다. "
-            "이를 실제 결합 안정성으로 해석해서는 안 됩니다."
+            "도함수는 이 거리 차이 함수의 변화율을 나타냅니다. "
+            "실제 결합 안정성이나 결합 친화도를 의미하지 않습니다."
         )
 
 
 # =========================================================
-# 16. 연구 해석 시 주의사항
+# 14. 연구 해석 시 주의사항
 # =========================================================
 
 st.divider()
@@ -2398,22 +1740,19 @@ st.markdown(
 )
 
 st.write(
-    "본 프로그램은 실제 단백질 구조 데이터에서 "
-    "원자 간 거리와 용매 접근 가능 표면적을 계산하고, "
-    "가상 항체 후보의 구조적 특성을 기준 항체와 "
-    "비교하는 교육용 분석 프로그램입니다."
+    "본 프로그램은 실제 단백질 구조 데이터에서 원자 간 거리와 "
+    "용매 접근 가능 표면적을 계산하고, 가상 항체 후보의 구조적 "
+    "특성을 기준 항체와 비교하는 교육용 분석 프로그램입니다."
 )
 
 st.write(
-    "가상 항체의 3차원 구조는 별도의 구조 예측 과정을 "
-    "통해 준비해야 합니다. 서열 입력만으로 구조가 "
-    "자동 생성되지는 않습니다."
+    "가상 항체의 3차원 구조는 별도의 구조 예측 과정을 통해 "
+    "준비해야 합니다. 서열 입력만으로 구조가 자동 생성되지는 않습니다."
 )
 
 st.write(
-    "접촉 원자 수나 표면적만으로 실제 결합 친화도와 "
-    "치료 효과를 확정할 수 없습니다. "
-    "실제 결합 친화도 검증에는 별도의 물리화학적 "
+    "접촉 원자 수와 표면적만으로 실제 결합 친화도나 치료 효과를 "
+    "확정할 수 없습니다. 실제 친화도 평가에는 별도의 물리화학적 "
     "분석과 실험적 검증이 필요합니다."
 )
 
