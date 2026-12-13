@@ -1,35 +1,39 @@
 
 import copy
 import io
-import math
 import re
+import math
 
 import numpy as np
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import requests
 import streamlit as st
+import plotly.express as px
+import plotly.graph_objects as go
 
-from Bio.PDB import MMCIFParser, PDBParser, ShrakeRupley
+from Bio.PDB import PDBParser, MMCIFParser, ShrakeRupley
 from Bio.PDB.Polypeptide import is_aa
 
 
 # ============================================================
-# 1. 앱 기본 설정
+# 1. 기본 설정
 # ============================================================
 
 st.set_page_config(
-    page_title="Protein 3D Shape & Calculus Analyzer",
+    page_title="Protein 3D Math Analyzer",
     page_icon="🧬",
-    layout="wide",
+    layout="wide"
 )
 
-UNIPROT_SEARCH_URL = (
+UNIPROT_SEARCH = (
     "https://rest.uniprot.org/uniprotkb/search"
 )
 
-ALPHAFOLD_API_URL = (
+UNIPROT_ENTRY = (
+    "https://rest.uniprot.org/uniprotkb"
+)
+
+ALPHAFOLD_API = (
     "https://alphafold.ebi.ac.uk/api/prediction"
 )
 
@@ -37,11 +41,12 @@ ORGANISMS = {
     "사람 (Homo sapiens)": "9606",
     "생쥐 (Mus musculus)": "10090",
     "랫트 (Rattus norvegicus)": "10116",
+    "소 (Bos taurus)": "9913",
     "대장균 (Escherichia coli)": "562",
-    "전체 생물종": None,
+    "전체 생물종": None
 }
 
-# 원자 반데르발스 반지름의 근사값 (Å)
+# 원자별 반데르발스 반지름 (Å)
 VDW_RADII = {
     "C": 1.70,
     "N": 1.55,
@@ -50,13 +55,23 @@ VDW_RADII = {
     "P": 1.80,
     "F": 1.47,
     "CL": 1.75,
-    "SE": 1.90,
+    "SE": 1.90
+}
+
+AA_MAP = {
+    "ALA": "A", "ARG": "R", "ASN": "N",
+    "ASP": "D", "CYS": "C", "GLN": "Q",
+    "GLU": "E", "GLY": "G", "HIS": "H",
+    "ILE": "I", "LEU": "L", "LYS": "K",
+    "MET": "M", "PHE": "F", "PRO": "P",
+    "SER": "S", "THR": "T", "TRP": "W",
+    "TYR": "Y", "VAL": "V", "MSE": "M"
 }
 
 st.markdown("""
 <style>
 .main-title {
-    font-size: 2.1rem;
+    font-size: 2.15rem;
     font-weight: 800;
 }
 .subtitle {
@@ -68,18 +83,136 @@ st.markdown("""
 
 
 # ============================================================
-# 2. UniProt API : 단백질 이름 검색
+# 2. 자주 사용하는 단백질 사전
 # ============================================================
 
-def parse_uniprot_entry(entry):
+# UniProt accession을 직접 연결해 검색 정확도 향상
+
+HAIR_KERATINS = [
+
+    ("Q15323", "KRT31",
+     "Keratin, type I cuticular Ha1",
+     "제1형 모발 케라틴"),
+
+    ("Q14532", "KRT32",
+     "Keratin, type I cuticular Ha2",
+     "제1형 모발 케라틴"),
+
+    ("Q14525", "KRT33B",
+     "Keratin, type I cuticular Ha3-II",
+     "제1형 모발 케라틴"),
+
+    ("O76011", "KRT34",
+     "Keratin, type I cuticular Ha4",
+     "제1형 모발 케라틴"),
+
+    ("Q14533", "KRT81",
+     "Keratin, type II cuticular Hb1",
+     "제2형 모발 케라틴"),
+
+    ("O43790", "KRT86",
+     "Keratin, type II cuticular Hb6",
+     "제2형 모발 케라틴"),
+
+]
+
+EPITHELIAL_KERATINS = [
+
+    ("P04264", "KRT1",
+     "Keratin, type II cytoskeletal 1",
+     "상피 케라틴"),
+
+    ("P02533", "KRT14",
+     "Keratin, type I cytoskeletal 14",
+     "상피 케라틴"),
+
+    ("P13647", "KRT5",
+     "Keratin, type II cytoskeletal 5",
+     "상피 케라틴"),
+
+]
+
+KERATIN_ALL = (
+    HAIR_KERATINS + EPITHELIAL_KERATINS
+)
+
+SPECIAL_ACCESSIONS = {
+
+    "KRT31": "Q15323",
+    "Q15323": "Q15323",
+
+    "KRT32": "Q14532",
+    "Q14532": "Q14532",
+
+    "KRT33B": "Q14525",
+    "Q14525": "Q14525",
+
+    "KRT34": "O76011",
+    "O76011": "O76011",
+
+    "KRT81": "Q14533",
+    "Q14533": "Q14533",
+
+    "KRT86": "O43790",
+    "O43790": "O43790",
+
+    "KRT1": "P04264",
+    "P04264": "P04264",
+
+    "KRT14": "P02533",
+    "P02533": "P02533",
+
+    "KRT5": "P13647",
+    "P13647": "P13647",
+
+    "P01375": "P01375",
+    "TNF": "P01375",
+
+}
+
+KOREAN_ALIASES = {
+
+    "인슐린": "insulin",
+    "헤모글로빈": "hemoglobin",
+    "콜라겐": "collagen",
+    "액틴": "actin",
+    "미오신": "myosin",
+    "튜불린": "tubulin",
+    "종양괴사인자": "TNF-alpha",
+    "종양괴사인자알파": "TNF-alpha",
+    "티엔에프알파": "TNF-alpha",
+
+}
+
+
+def normalize_text(text):
+
+    text = str(text).strip().lower()
+
+    text = text.replace("α", "alpha")
+
+    text = re.sub(r"[\s_\-]+", "", text)
+
+    return text
+
+
+# ============================================================
+# 3. UniProt 정보 파싱
+# ============================================================
+
+def parse_uniprot_entry(entry, category="일반 단백질"):
 
     description = entry.get(
         "proteinDescription", {}
     )
 
     name = (
-        description.get("recommendedName", {})
-        .get("fullName", {})
+        description.get(
+            "recommendedName", {}
+        )
+        .get(
+            "fullName", {}
+        )
         .get("value")
     )
 
@@ -98,15 +231,41 @@ def parse_uniprot_entry(entry):
             )
 
     genes = [
-        item.get("geneName", {}).get("value", "")
-        for item in entry.get("genes", [])
+
+        g.get("geneName", {}).get("value", "")
+
+        for g in entry.get("genes", [])
+
     ]
 
     genes = [
         gene for gene in genes if gene
     ]
 
-    sequence = entry.get("sequence", {})
+    organism = entry.get(
+        "organism", {}
+    )
+
+    sequence = entry.get(
+        "sequence", {}
+    )
+
+    function = "등록된 기능 설명이 없습니다."
+
+    for comment in entry.get("comments", []):
+
+        if comment.get("commentType") == "FUNCTION":
+
+            texts = comment.get("texts", [])
+
+            if texts:
+
+                function = texts[0].get(
+                    "value",
+                    function
+                )
+
+                break
 
     return {
 
@@ -114,8 +273,9 @@ def parse_uniprot_entry(entry):
             "primaryAccession", ""
         ),
 
-        "name": name or entry.get(
-            "uniProtkbId", "이름 미상"
+        "name": (
+            name
+            or entry.get("uniProtkbId", "이름 미상")
         ),
 
         "gene": (
@@ -123,80 +283,109 @@ def parse_uniprot_entry(entry):
             if genes else "정보 없음"
         ),
 
-        "organism": entry.get(
-            "organism", {}
-        ).get(
-            "scientificName", "정보 없음"
+        "organism": organism.get(
+            "scientificName",
+            "정보 없음"
         ),
 
-        "length": sequence.get("length", 0),
+        "organism_id": organism.get(
+            "taxonId"
+        ),
 
-        "sequence": sequence.get("value", ""),
+        "length": sequence.get(
+            "length", 0
+        ),
+
+        "sequence": sequence.get(
+            "value", ""
+        ),
+
+        "function": function,
+
+        "category": category,
 
     }
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def search_uniprot(
-    term,
-    organism_id,
-    limit=20
-):
+# ============================================================
+# 4. UniProt 개별 항목 조회
+# ============================================================
 
-    term = term.strip()
+@st.cache_data(ttl=86400, show_spinner=False)
+def fetch_uniprot_entry(accession, category="일반 단백질"):
 
-    if not term:
-        return []
+    response = requests.get(
 
-    normalized = re.sub(
-        r"[^a-z0-9]",
-        "",
-        term.lower()
+        f"{UNIPROT_ENTRY}/{accession}.json",
+
+        headers={
+            "Accept": "application/json"
+        },
+
+        timeout=30
+
     )
 
-    # TNF-alpha 검색의 정확도를 높임
-    if normalized in {
-        "tnf",
-        "tnfalpha",
-        "tumornecrosisfactor",
-        "tumornecrosisfactoralpha"
-    }:
+    response.raise_for_status()
 
-        queries = [
-            "gene:TNF",
-            'protein_name:"tumor necrosis factor"'
-        ]
+    return parse_uniprot_entry(
+        response.json(),
+        category
+    )
 
-    elif re.fullmatch(
+
+# ============================================================
+# 5. UniProt 검색 API
+# ============================================================
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def search_uniprot_api(
+    term,
+    organism_id
+):
+
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "Protein3DMathAnalyzer/1.0"
+    }
+
+    if re.fullmatch(
         r"[A-Z0-9]{6,10}",
         term.upper()
     ):
 
-        queries = [
-            f"accession:{term.upper()}"
-        ]
+        try:
 
-    else:
+            item = fetch_uniprot_entry(
+                term.upper()
+            )
 
-        safe_term = term.replace('"', "")
+            if (
+                organism_id is None
+                or item["organism_id"] == int(organism_id)
+            ):
 
-        queries = [
-            f'protein_name:"{safe_term}"',
-            f"gene:{safe_term}"
-        ]
+                return [item]
 
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": "Protein3DShapeAnalyzer/1.0"
-    }
+            return []
 
-    fields = (
-        "accession,id,protein_name,"
-        "gene_names,organism_name,length,sequence"
-    )
+        except requests.RequestException:
+
+            return []
+
+    safe_term = term.replace('"', "")
+
+    queries = [
+
+        f'protein_name:"{safe_term}"',
+
+        f"gene:{safe_term}",
+
+        safe_term
+
+    ]
 
     found = {}
-    errors = []
 
     for query_part in queries:
 
@@ -209,28 +398,44 @@ def search_uniprot(
             )
 
         params = {
+
             "query": query,
+
             "format": "json",
-            "size": limit,
-            "fields": fields
+
+            "size": 30,
+
+            "fields": (
+                "accession,id,protein_name,"
+                "gene_names,organism_name,"
+                "length,sequence"
+            )
+
         }
 
         try:
 
             response = requests.get(
-                UNIPROT_SEARCH_URL,
+
+                UNIPROT_SEARCH,
+
                 params=params,
+
                 headers=headers,
+
                 timeout=30
+
             )
 
             response.raise_for_status()
 
-            for item in response.json().get(
+            for entry in response.json().get(
                 "results", []
             ):
 
-                parsed = parse_uniprot_entry(item)
+                parsed = parse_uniprot_entry(
+                    entry
+                )
 
                 if parsed["accession"]:
 
@@ -243,24 +448,160 @@ def search_uniprot(
 
         except (
             requests.RequestException,
-            ValueError,
-            KeyError
-        ) as exc:
+            ValueError
+        ):
 
-            errors.append(str(exc))
-
-    if not found and errors:
-
-        raise RuntimeError(
-            "UniProt 검색 실패: "
-            + " / ".join(errors)
-        )
+            continue
 
     return list(found.values())
 
 
 # ============================================================
-# 3. AlphaFold Database API
+# 6. 케라틴 및 한국어 검색 보정
+# ============================================================
+
+def search_protein(term, organism_id):
+
+    key = normalize_text(term)
+
+    # 한국어 단백질명 변환
+    term = KOREAN_ALIASES.get(
+        key,
+        term
+    )
+
+    key = normalize_text(term)
+
+    # 특정 단백질의 ID가 입력된 경우
+    if key.upper() in SPECIAL_ACCESSIONS:
+
+        accession = SPECIAL_ACCESSIONS[
+            key.upper()
+        ]
+
+        return [
+            fetch_uniprot_entry(accession)
+        ]
+
+    # 사람의 모발 케라틴 검색
+    hair_terms = {
+
+        "모발케라틴",
+        "머리카락케라틴",
+        "hairkeratin",
+        "hairkeratins"
+
+    }
+
+    epithelial_terms = {
+
+        "상피케라틴",
+        "피부케라틴",
+        "epithelialkeratin"
+
+    }
+
+    generic_keratin_terms = {
+
+        "케라틴",
+        "keratin",
+        "keratins"
+
+    }
+
+    if key in hair_terms:
+
+        if organism_id not in (None, "9606"):
+
+            return search_uniprot_api(
+                "keratin",
+                organism_id
+            )
+
+        records = []
+
+        for acc, gene, name, category in HAIR_KERATINS:
+
+            try:
+
+                item = fetch_uniprot_entry(
+                    acc,
+                    category
+                )
+
+                records.append(item)
+
+            except requests.RequestException:
+
+                continue
+
+        return records
+
+    if key in epithelial_terms:
+
+        if organism_id not in (None, "9606"):
+
+            return search_uniprot_api(
+                "keratin",
+                organism_id
+            )
+
+        records = []
+
+        for acc, gene, name, category in EPITHELIAL_KERATINS:
+
+            try:
+
+                records.append(
+                    fetch_uniprot_entry(
+                        acc,
+                        category
+                    )
+                )
+
+            except requests.RequestException:
+
+                continue
+
+        return records
+
+    if key in generic_keratin_terms:
+
+        if organism_id not in (None, "9606"):
+
+            return search_uniprot_api(
+                "keratin",
+                organism_id
+            )
+
+        records = []
+
+        for acc, gene, name, category in KERATIN_ALL:
+
+            try:
+
+                records.append(
+                    fetch_uniprot_entry(
+                        acc,
+                        category
+                    )
+                )
+
+            except requests.RequestException:
+
+                continue
+
+        return records
+
+    # 일반 단백질은 실제 API 검색
+    return search_uniprot_api(
+        term,
+        organism_id
+    )
+
+
+# ============================================================
+# 7. AlphaFold API
 # ============================================================
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -268,7 +609,7 @@ def get_alphafold_models(accession):
 
     response = requests.get(
 
-        f"{ALPHAFOLD_API_URL}/{accession}",
+        f"{ALPHAFOLD_API}/{accession}",
 
         headers={
             "Accept": "application/json"
@@ -279,6 +620,7 @@ def get_alphafold_models(accession):
     )
 
     if response.status_code == 404:
+
         return []
 
     response.raise_for_status()
@@ -291,72 +633,59 @@ def get_alphafold_models(accession):
 
     models = []
 
-    for rec in payload:
+    for item in payload:
 
         models.append({
 
             "model_id": (
-                rec.get("modelEntityId")
-                or rec.get("entryId")
-                or "모델 ID 미상"
+                item.get("modelEntityId")
+                or item.get("entryId")
+                or "Unknown"
             ),
 
             "sequence": (
-                rec.get("sequence")
-                or rec.get("uniprotSequence")
+                item.get("sequence")
+                or item.get("uniprotSequence")
                 or ""
             ),
 
             "start": (
-                rec.get("sequenceStart")
-                or rec.get("uniprotStart")
+                item.get("sequenceStart")
+                or item.get("uniprotStart")
                 or 1
             ),
 
             "end": (
-                rec.get("sequenceEnd")
-                or rec.get("uniprotEnd")
+                item.get("sequenceEnd")
+                or item.get("uniprotEnd")
                 or 0
             ),
 
-            "version": rec.get("latestVersion"),
-
-            "global_metric": (
-                rec.get("globalMetricValue")
+            "version": item.get(
+                "latestVersion"
             ),
 
-            "pdb_url": rec.get("pdbUrl"),
+            "global_metric": item.get(
+                "globalMetricValue"
+            ),
 
-            "cif_url": rec.get("cifUrl"),
+            "pdb_url": item.get("pdbUrl"),
 
-            "plddt_url": rec.get("plddtDocUrl"),
-
-            "pae_url": rec.get("paeDocUrl"),
+            "cif_url": item.get("cifUrl"),
 
         })
-
-    models.sort(
-
-        key=lambda x: x.get("version") or 0,
-
-        reverse=True
-
-    )
 
     return models
 
 
 # ============================================================
-# 4. 3차원 구조 파일 다운로드
+# 8. AlphaFold 구조 파일 다운로드
 # ============================================================
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def download_structure(
-    pdb_url,
-    cif_url
-):
+def download_structure(pdb_url, cif_url):
 
-    candidates = [
+    options = [
 
         (cif_url, "cif"),
 
@@ -364,7 +693,7 @@ def download_structure(
 
     ]
 
-    for url, fmt in candidates:
+    for url, fmt in options:
 
         if not url:
             continue
@@ -391,20 +720,17 @@ def download_structure(
             continue
 
     raise RuntimeError(
-        "구조 파일을 다운로드하지 못했습니다."
+        "AlphaFold 구조 파일을 가져오지 못했습니다."
     )
 
 
 # ============================================================
-# 5. PDB / mmCIF 구조 읽기
+# 9. 구조 파일 읽기
 # ============================================================
 
-def parse_model(
-    structure_text,
-    file_format
-):
+def parse_model(text, fmt):
 
-    if file_format == "cif":
+    if fmt == "cif":
 
         parser = MMCIFParser(
             QUIET=True,
@@ -419,11 +745,8 @@ def parse_model(
         )
 
     structure = parser.get_structure(
-
         "protein",
-
-        io.StringIO(structure_text)
-
+        io.StringIO(text)
     )
 
     models = list(
@@ -433,19 +756,19 @@ def parse_model(
     if not models:
 
         raise ValueError(
-            "구조 파일에 모델이 없습니다."
+            "구조 파일에서 모델을 찾을 수 없습니다."
         )
 
     return models[0]
 
 
 # ============================================================
-# 6. 단백질 원자 좌표 및 반지름 추출
+# 10. 단백질 원자 좌표와 반지름 추출
 # ============================================================
 
-def get_heavy_atom_data(model):
+def extract_atom_data(model):
 
-    coords = []
+    coordinates = []
     radii = []
 
     for chain in model:
@@ -465,17 +788,14 @@ def get_heavy_atom_data(model):
                     atom.element or ""
                 ).strip().upper()
 
-                # 수소 원자는 제외
                 if element in {"H", "D"}:
                     continue
 
                 if not element:
 
-                    element = (
-                        atom.get_name()[0].upper()
-                    )
+                    element = atom.name[0].upper()
 
-                coords.append(
+                coordinates.append(
                     np.asarray(
                         atom.coord,
                         dtype=float
@@ -489,47 +809,31 @@ def get_heavy_atom_data(model):
                     )
                 )
 
-    if not coords:
+    if not coordinates:
 
         raise ValueError(
-            "분석할 단백질 원자를 찾지 못했습니다."
+            "단백질 원자 좌표를 찾지 못했습니다."
         )
 
     return (
-        np.asarray(coords),
+        np.asarray(coordinates),
         np.asarray(radii)
     )
 
 
 # ============================================================
-# 7. C-alpha 좌표 및 아미노산 정보 추출
+# 11. 아미노산 및 pLDDT 데이터
 # ============================================================
 
-def extract_residue_table(model):
+def extract_residues(model):
 
     rows = []
 
     ca_coords = []
-    ca_labels = []
-    plddt = []
+    labels = []
+    confidence = []
 
-    counter = 0
-
-    aa_map = {
-
-        "ALA": "A", "ARG": "R",
-        "ASN": "N", "ASP": "D",
-        "CYS": "C", "GLN": "Q",
-        "GLU": "E", "GLY": "G",
-        "HIS": "H", "ILE": "I",
-        "LEU": "L", "LYS": "K",
-        "MET": "M", "PHE": "F",
-        "PRO": "P", "SER": "S",
-        "THR": "T", "TRP": "W",
-        "TYR": "Y", "VAL": "V",
-        "MSE": "M",
-
-    }
+    index = 0
 
     for chain in model:
 
@@ -545,22 +849,22 @@ def extract_residue_table(model):
             if "CA" not in residue:
                 continue
 
-            counter += 1
+            index += 1
 
             ca = residue["CA"]
 
-            aa = aa_map.get(
+            aa = AA_MAP.get(
                 residue.resname.upper(),
                 "X"
             )
 
-            number = residue.id[1]
+            position = residue.id[1]
 
             label = (
-                f"{chain.id}:{aa}{number}"
+                f"{chain.id}:{aa}{position}"
             )
 
-            confidence = float(
+            plddt = float(
                 ca.bfactor
             )
 
@@ -571,30 +875,30 @@ def extract_residue_table(model):
                 )
             )
 
-            ca_labels.append(label)
+            labels.append(label)
 
-            plddt.append(confidence)
+            confidence.append(plddt)
 
             rows.append({
 
-                "순번": counter,
+                "순번": index,
 
                 "체인": chain.id,
-
-                "잔기 번호": number,
 
                 "잔기": label,
 
                 "아미노산": aa,
 
-                "pLDDT": confidence
+                "잔기 번호": position,
+
+                "pLDDT": plddt
 
             })
 
-    if not ca_coords:
+    if not rows:
 
         raise ValueError(
-            "C-alpha 원자를 찾지 못했습니다."
+            "Cα 원자를 찾지 못했습니다."
         )
 
     return (
@@ -603,27 +907,27 @@ def extract_residue_table(model):
 
         np.asarray(ca_coords),
 
-        ca_labels,
+        labels,
 
-        np.asarray(plddt)
+        np.asarray(confidence)
 
     )
 
 
 # ============================================================
-# 8. PCA를 활용한 3차원 방향 설정
+# 12. PCA 방향 설정
 # ============================================================
 
-def choose_orientation(
-    coords,
-    axis_choice
+def transform_coordinates(
+    coordinates,
+    direction
 ):
 
-    center = coords.mean(axis=0)
+    center = coordinates.mean(axis=0)
 
-    centered = coords - center
+    centered = coordinates - center
 
-    if axis_choice == "가장 긴 주축 (PCA)":
+    if direction == "PCA 주축":
 
         _, _, vt = np.linalg.svd(
             centered,
@@ -634,7 +938,7 @@ def choose_orientation(
 
         axis_index = 0
 
-        axis_name = "가장 길게 퍼진 주축"
+        axis_name = "주성분 제1축"
 
     else:
 
@@ -644,9 +948,9 @@ def choose_orientation(
             "X축": 0,
             "Y축": 1,
             "Z축": 2
-        }[axis_choice]
+        }[direction]
 
-        axis_name = axis_choice
+        axis_name = direction
 
     transformed = (
         centered @ basis.T
@@ -654,38 +958,38 @@ def choose_orientation(
 
     return (
         transformed,
+        basis,
+        center,
         axis_index,
         axis_name
     )
 
 
 # ============================================================
-# 9. 3차원 구조를 voxel로 분할
+# 13. 3차원 격자 생성 및 단면 넓이 계산
 # ============================================================
 
-def calculate_cross_sections(
+def calculate_voxel_sections(
     atom_coords,
     atom_radii,
     voxel_size,
-    axis_choice,
-    max_voxels=1_300_000
+    direction,
+    max_voxels=500000
 ):
 
-    # 3차원 좌표를 분석 방향에 맞게 회전
-    transformed, axis_index, axis_name = (
-        choose_orientation(
+    transformed, basis, center, axis_index, axis_name = (
+        transform_coordinates(
             atom_coords,
-            axis_choice
+            direction
         )
     )
+
+    spacing = float(voxel_size)
 
     max_radius = float(
         np.max(atom_radii)
     )
 
-    spacing = float(voxel_size)
-
-    # 원자 구의 크기를 포함하도록 계산 범위 설정
     mins = (
         transformed.min(axis=0)
         - max_radius
@@ -707,40 +1011,7 @@ def calculate_cross_sections(
         1
     )
 
-    # 메모리 제한을 초과하면 격자 간격 자동 조정
-    total = int(
-        np.prod(shape)
-    )
-
-    if total > max_voxels:
-
-        factor = (
-            total / max_voxels
-        ) ** (1 / 3)
-
-        spacing *= factor * 1.03
-
-        mins = (
-            transformed.min(axis=0)
-            - max_radius
-            - spacing
-        )
-
-        maxs = (
-            transformed.max(axis=0)
-            + max_radius
-            + spacing
-        )
-
-        shape = np.ceil(
-            (maxs - mins) / spacing
-        ).astype(int)
-
-        shape = np.maximum(
-            shape,
-            1
-        )
-
+    # 메모리 제한에 맞게 간격 자동 조정
     while int(np.prod(shape)) > max_voxels:
 
         spacing *= 1.15
@@ -769,30 +1040,35 @@ def calculate_cross_sections(
     axes = [
 
         mins[i]
-        + (np.arange(shape[i]) + 0.5) * spacing
+        + (
+            np.arange(shape[i]) + 0.5
+        ) * spacing
 
         for i in range(3)
 
     ]
 
-    # True인 부분은 원자가 차지하는 공간
     occupied = np.zeros(
         tuple(shape),
         dtype=bool
     )
 
-    # 각 원자를 반데르발스 구로 표현
+    # 원자별 반데르발스 구를 voxel에 표시
     for coord, radius in zip(
         transformed,
         atom_radii
     ):
 
         low = np.floor(
-            (coord - radius - mins) / spacing
+            (
+                coord - radius - mins
+            ) / spacing
         ).astype(int)
 
-        high = np.ceil(
-            (coord + radius - mins) / spacing
+        high = np.floor(
+            (
+                coord + radius - mins
+            ) / spacing
         ).astype(int)
 
         low = np.maximum(
@@ -836,91 +1112,102 @@ def calculate_cross_sections(
             dx2 + dy2 + dz2
         ) <= radius ** 2
 
-        ix = slice(
+        sx = slice(
             low[0],
             high[0] + 1
         )
 
-        iy = slice(
+        sy = slice(
             low[1],
             high[1] + 1
         )
 
-        iz = slice(
+        sz = slice(
             low[2],
             high[2] + 1
         )
 
-        occupied[
-            ix, iy, iz
-        ] |= inside
+        # 여러 원자가 겹치는 공간은 한 번만 계산
+        occupied[sx, sy, sz] |= inside
 
-    # 선택한 절단 방향을 제외한 두 축의 합산
     plane_axes = [
         i for i in range(3)
         if i != axis_index
     ]
 
-    # 각 단면의 넓이 = 차지한 voxel 수 × 한 voxel의 넓이
-    area_per_slice = (
+    # 한 단면의 넓이 = 점유 voxel 수 × voxel 넓이
+    full_areas = (
         occupied.sum(
             axis=tuple(plane_axes)
         ) * spacing ** 2
-    )
+    ).astype(float)
 
-    axis_positions = axes[axis_index]
+    positions = axes[axis_index]
 
     nonzero = np.where(
-        area_per_slice > 0
+        full_areas > 0
     )[0]
 
     if len(nonzero) == 0:
 
         raise ValueError(
-            "단백질 부피를 구성하는 격자를 찾지 못했습니다."
+            "단백질이 차지하는 공간을 계산하지 못했습니다."
         )
 
     first = int(nonzero[0])
 
     last = int(nonzero[-1])
 
-    area = area_per_slice[
-        first:last + 1
-    ].astype(float)
-
-    x = axis_positions[
+    areas = full_areas[
         first:last + 1
     ]
 
-    # 정적분의 리만 합 근사
-    volume = float(
-        np.sum(area) * spacing
+    x = positions[
+        first:last + 1
+    ]
+
+    if len(areas) < 2:
+
+        raise ValueError(
+            "단면이 너무 적어 부피와 변화율을 계산할 수 없습니다."
+        )
+
+    # 정적분: 중점 리만 합 근사
+    volume_integral = float(
+        np.sum(areas) * spacing
     )
 
-    # 수치 미분
-    if len(area) >= 3:
-
-        derivative = np.gradient(
-            area,
-            x,
-            edge_order=2
-        )
-
-    elif len(area) == 2:
-
-        derivative = np.gradient(
-            area,
-            x
-        )
-
-    else:
-
-        derivative = np.array([np.nan])
-
-    # voxel 개수로 계산한 부피와 비교
-    voxel_volume = float(
+    # voxel 점유 부피와 교차 확인
+    volume_voxel = float(
         occupied.sum() * spacing ** 3
     )
+
+    # 미분: 수치 미분
+    derivative = np.gradient(
+        areas,
+        x,
+        edge_order=2 if len(areas) >= 3 else 1
+    )
+
+    # 넓이의 극대·극소 후보 찾기
+    local_maxima = []
+    local_minima = []
+
+    for i in range(1, len(derivative)):
+
+        if (
+            derivative[i - 1] > 0
+            and derivative[i] <= 0
+        ):
+
+            local_maxima.append(i)
+
+        elif (
+            derivative[i - 1] < 0
+            and derivative[i] >= 0
+        ):
+
+            local_minima.append(i)
 
     return {
 
@@ -928,25 +1215,17 @@ def calculate_cross_sections(
 
         "axes": axes,
 
-        "area_all": area_per_slice.astype(float),
-
-        "x_all": axis_positions,
-
-        "area": area,
+        "area": areas,
 
         "x": x,
 
-        "derivative": np.asarray(derivative),
+        "derivative": derivative,
 
-        "volume": volume,
+        "volume": volume_integral,
 
-        "voxel_volume": voxel_volume,
+        "voxel_volume": volume_voxel,
 
         "spacing": spacing,
-
-        "shape": tuple(
-            int(v) for v in shape
-        ),
 
         "voxel_count": int(
             occupied.sum()
@@ -958,25 +1237,26 @@ def calculate_cross_sections(
 
         "plane_axes": plane_axes,
 
-        "first_index": first,
+        "first": first,
 
-        "last_index": last
+        "last": last,
+
+        "maxima": local_maxima,
+
+        "minima": local_minima,
+
+        "shape": shape,
 
     }
 
 
 # ============================================================
-# 10. SASA 계산 (보조 분석)
+# 14. SASA 분석
 # ============================================================
 
-def calculate_sasa(
-    model,
-    n_points=100
-):
+def calculate_sasa(model):
 
-    protein_model = copy.deepcopy(
-        model
-    )
+    protein_model = copy.deepcopy(model)
 
     for chain in list(protein_model):
 
@@ -991,26 +1271,8 @@ def calculate_sasa(
                     residue.id
                 )
 
-                continue
-
-            for atom in list(residue):
-
-                if (
-                    atom.element or ""
-                ).strip().upper() in {"H", "D"}:
-
-                    residue.detach_child(
-                        atom.id
-                    )
-
-    if not list(
-        protein_model.get_atoms()
-    ):
-
-        return None, pd.DataFrame()
-
     ShrakeRupley(
-        n_points=n_points
+        n_points=100
     ).compute(
         protein_model,
         level="R"
@@ -1043,29 +1305,23 @@ def calculate_sasa(
 
             })
 
-    table = pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
 
-    total = (
+    total = float(
+        df["SASA (Å²)"].sum()
+    ) if not df.empty else 0.0
 
-        float(table["SASA (Å²)"].sum())
-
-        if not table.empty
-
-        else None
-
-    )
-
-    return total, table
+    return total, df
 
 
 # ============================================================
-# 11. 3차원 단백질 시각화
+# 15. 3차원 구조 시각화
 # ============================================================
 
-def make_3d_figure(
-    coords,
+def make_structure_plot(
+    coordinates,
     labels,
-    plddt
+    confidence
 ):
 
     fig = go.Figure()
@@ -1074,13 +1330,23 @@ def make_3d_figure(
 
         go.Scatter3d(
 
-            x=coords[:, 0],
+            x=coordinates[:, 0],
 
-            y=coords[:, 1],
+            y=coordinates[:, 1],
 
-            z=coords[:, 2],
+            z=coordinates[:, 2],
 
             mode="lines+markers",
+
+            text=labels,
+
+            customdata=confidence,
+
+            hovertemplate=(
+                "%{text}<br>"
+                "pLDDT: %{customdata:.1f}"
+                "<extra></extra>"
+            ),
 
             line={
                 "color": "#94A3B8",
@@ -1091,7 +1357,7 @@ def make_3d_figure(
 
                 "size": 3,
 
-                "color": plddt,
+                "color": confidence,
 
                 "colorscale": "RdYlGn",
 
@@ -1103,19 +1369,7 @@ def make_3d_figure(
                     "title": "pLDDT"
                 }
 
-            },
-
-            text=labels,
-
-            customdata=plddt,
-
-            hovertemplate=(
-                "%{text}<br>"
-                "pLDDT: %{customdata:.1f}"
-                "<extra></extra>"
-            ),
-
-            name="Cα 원자"
+            }
 
         )
 
@@ -1123,7 +1377,7 @@ def make_3d_figure(
 
     fig.update_layout(
 
-        title="AlphaFold 예측 구조 (Cα backbone)",
+        title="단백질 3차원 구조 (Cα 원자)",
 
         height=620,
 
@@ -1137,13 +1391,6 @@ def make_3d_figure(
 
             "aspectmode": "data"
 
-        },
-
-        margin={
-            "l": 0,
-            "r": 0,
-            "b": 0,
-            "t": 50
         }
 
     )
@@ -1152,30 +1399,164 @@ def make_3d_figure(
 
 
 # ============================================================
-# 12. 화면 제목 및 검색
+# 16. 단백질별 기능과 연구 활용 설명
+# ============================================================
+
+def get_biological_interpretation(protein):
+
+    accession = protein["accession"]
+
+    gene = protein["gene"].upper()
+
+    if accession == "Q15323":
+
+        return {
+
+            "title": "KRT31 · 제1형 모발 케라틴",
+
+            "function": (
+                "모발에 존재하는 제1형 케라틴입니다. "
+                "제2형 모발 케라틴과 함께 케라틴 중간섬유를 "
+                "형성하는 구조적 구성 요소입니다."
+            ),
+
+            "application": (
+                "단면 넓이와 부피를 통해 모발 케라틴 사슬의 "
+                "입체적 형태를 정량화할 수 있습니다. "
+                "제2형 케라틴과의 결합 구조까지 분석하면 "
+                "모발 섬유 조립의 구조적 특징을 탐색할 수 있습니다."
+            ),
+
+            "limitation": (
+                "KRT31 단독 구조는 실제 모발 섬유 전체가 아닙니다. "
+                "모발의 강도와 탄성을 직접 계산할 수 없습니다."
+            )
+
+        }
+
+    if accession == "O43790":
+
+        return {
+
+            "title": "KRT86 · 제2형 모발 케라틴",
+
+            "function": (
+                "모발 줄기의 케라틴 중간섬유를 구성하는 "
+                "제2형 케라틴입니다. 제1형 모발 케라틴과 "
+                "이종이량체를 형성합니다."
+            ),
+
+            "application": (
+                "제2형 케라틴 사슬의 공간적 형태와 부피를 "
+                "분석하고 제1형 케라틴과의 구조적 관계를 "
+                "탐색하는 기초 자료로 활용할 수 있습니다."
+            ),
+
+            "limitation": (
+                "단일 KRT86 구조만으로 모발 전체의 기계적 강도나 "
+                "탄성을 판단할 수 없습니다."
+            )
+
+        }
+
+    if "KRT" in gene:
+
+        return {
+
+            "title": "케라틴 계열 단백질",
+
+            "function": (
+                "케라틴은 세포의 중간섬유를 구성하는 "
+                "구조 단백질 계열입니다."
+            ),
+
+            "application": (
+                "케라틴의 입체적 형태와 부피, 표면적을 "
+                "정량화하여 구조적 특징을 비교할 수 있습니다."
+            ),
+
+            "limitation": (
+                "케라틴 종류와 존재 조직에 따라 기능이 다르며, "
+                "단일 단백질의 형태만으로 조직의 물리적 특성을 "
+                "확정할 수 없습니다."
+            )
+
+        }
+
+    if accession == "P01375":
+
+        return {
+
+            "title": "TNF-alpha · 종양괴사인자",
+
+            "function": (
+                "면역 및 염증 반응에 관여하는 사이토카인입니다."
+            ),
+
+            "application": (
+                "항체가 표적으로 삼는 항원의 입체적 형태와 "
+                "표면 특성을 분석할 수 있습니다. "
+                "항원-항체 복합체 구조를 추가로 확보하면 "
+                "접촉 부위의 공간적 특성도 연구할 수 있습니다."
+            ),
+
+            "limitation": (
+                "단량체 구조만으로 TNF-alpha의 생리적 삼량체나 "
+                "항체 결합 구조를 설명할 수 없습니다."
+            )
+
+        }
+
+    return {
+
+        "title": protein["name"],
+
+        "function": protein["function"],
+
+        "application": (
+            "단백질의 입체적 형태, 부피, 단면 넓이 및 "
+            "표면적을 정량화하여 구조와 기능 사이의 "
+            "관계를 연구하는 기초 자료로 활용할 수 있습니다."
+        ),
+
+        "limitation": (
+            "기하학적 분석 결과만으로 단백질의 생물학적 기능이나 "
+            "물리적 특성을 확정할 수 없습니다."
+        )
+
+    }
+
+
+# ============================================================
+# 17. 앱 타이틀
 # ============================================================
 
 st.markdown(
     '<div class="main-title">'
-    '🧬 Protein 3D Shape & Calculus Analyzer'
+    '🧬 Protein 3D Math Analyzer'
     '</div>',
     unsafe_allow_html=True
 )
 
 st.markdown(
     '<div class="subtitle">'
-    '단백질 검색 · 3차원 구조 시각화 · '
-    '정적분을 통한 부피 계산 · 미분을 통한 형태 분석'
+    '단백질 3차원 구조의 시각화 및 미적분학적 분석'
     '</div>',
     unsafe_allow_html=True
 )
 
 st.info(
-    "이 앱은 AlphaFold Database에 이미 등록된 예측 구조를 가져옵니다. "
-    "새로운 아미노산 서열을 앱 안에서 처음부터 예측하지는 않습니다."
+    "UniProt과 AlphaFold Database의 공개 데이터를 이용하여 "
+    "단백질 구조를 가져오고 수학적으로 분석합니다. "
+    "새로운 서열의 구조를 직접 예측하는 기능은 아닙니다."
 )
 
-with st.form("protein_search_form"):
+
+# ============================================================
+# 18. 검색 화면
+# ============================================================
+
+with st.form("search_form"):
 
     c1, c2 = st.columns([3, 2])
 
@@ -1185,17 +1566,17 @@ with st.form("protein_search_form"):
 
             "단백질 이름 또는 UniProt ID",
 
-            value="TNF-alpha",
+            value="케라틴",
 
             placeholder=(
-                "예: TNF-alpha, insulin, hemoglobin, P01375"
+                "예: 케라틴, keratin, 모발 케라틴, P01375"
             )
 
         )
 
     with c2:
 
-        organism_label = st.selectbox(
+        organism = st.selectbox(
 
             "생물 종",
 
@@ -1205,7 +1586,7 @@ with st.form("protein_search_form"):
 
         )
 
-    submitted = st.form_submit_button(
+    search_button = st.form_submit_button(
 
         "🔎 단백질 검색",
 
@@ -1215,13 +1596,18 @@ with st.form("protein_search_form"):
 
     )
 
-if submitted:
 
-    for key in (
-        "uniprot_hits",
-        "alphafold_models",
-        "loaded_data"
-    ):
+if search_button:
+
+    for key in [
+
+        "search_results",
+
+        "af_models",
+
+        "loaded_protein"
+
+    ]:
 
         st.session_state.pop(
             key,
@@ -1231,94 +1617,114 @@ if submitted:
     try:
 
         with st.spinner(
-            "UniProt에서 단백질 정보를 검색하고 있습니다..."
+            "단백질 데이터베이스 검색 중..."
         ):
 
-            hits = search_uniprot(
+            results = search_protein(
+
                 search_term,
-                ORGANISMS[organism_label]
+
+                ORGANISMS[organism]
+
             )
 
         st.session_state[
-            "uniprot_hits"
-        ] = hits
+            "search_results"
+        ] = results
 
-        if not hits:
+        if not results:
 
             st.warning(
-                "검색 결과가 없습니다. TNF-alpha의 경우 "
-                "P01375를 직접 입력해 보세요."
+                "검색 결과가 없습니다. "
+                "단백질의 유전자명이나 UniProt ID를 "
+                "입력해 보세요."
             )
 
-    except Exception as exc:
+    except Exception as error:
 
-        st.error(str(exc))
+        st.error(str(error))
 
 
 # ============================================================
-# 13. UniProt 검색 결과
+# 19. 검색 결과 표시
 # ============================================================
 
-hits = st.session_state.get(
-    "uniprot_hits",
+results = st.session_state.get(
+    "search_results",
     []
 )
 
-if hits:
+if results:
 
     st.divider()
 
     st.subheader(
-        "1. UniProt 검색 결과"
+        "1. 단백질 검색 결과"
     )
 
-    search_table = pd.DataFrame([
+    if normalize_text(search_term) in {
+
+        "케라틴",
+        "keratin",
+        "keratins"
+
+    }:
+
+        st.info(
+            "케라틴은 여러 종류의 단백질을 포함하는 단백질군입니다. "
+            "머리카락을 분석하려면 제1형 KRT31 또는 "
+            "제2형 KRT86을 선택하는 것을 추천합니다."
+        )
+
+    result_df = pd.DataFrame([
 
         {
 
-            "단백질 이름": h["name"],
+            "단백질 이름": item["name"],
 
-            "UniProt ID": h["accession"],
+            "유전자": item["gene"],
 
-            "유전자": h["gene"],
+            "UniProt ID": item["accession"],
 
-            "생물 종": h["organism"],
+            "생물 종": item["organism"],
 
-            "아미노산 수": h["length"]
+            "아미노산 수": item["length"],
+
+            "분류": item["category"]
 
         }
 
-        for h in hits
+        for item in results
 
     ])
 
     st.dataframe(
 
-        search_table,
+        result_df,
 
         use_container_width=True,
 
         hide_index=True,
 
-        key="uniprot_search_table"
+        key="search_result_table"
 
     )
 
     options = [
 
         (
-            f"{h['name']} | "
-            f"{h['accession']} | "
-            f"{h['organism']}"
+            f"{item['name']} | "
+            f"{item['accession']} | "
+            f"{item['gene']}"
         )
 
-        for h in hits
+        for item in results
 
     ]
 
     selected_label = st.selectbox(
 
-        "구조를 확인할 단백질을 선택하세요",
+        "분석할 단백질을 선택하세요",
 
         options,
 
@@ -1326,23 +1732,23 @@ if hits:
 
     )
 
-    selected = hits[
+    selected = results[
         options.index(selected_label)
     ]
 
-    m1, m2, m3 = st.columns(3)
+    c1, c2, c3 = st.columns(3)
 
-    m1.metric(
+    c1.metric(
         "UniProt ID",
         selected["accession"]
     )
 
-    m2.metric(
+    c2.metric(
         "아미노산 수",
         f"{selected['length']:,}개"
     )
 
-    m3.metric(
+    c3.metric(
         "생물 종",
         selected["organism"]
     )
@@ -1353,16 +1759,24 @@ if hits:
 
         st.code(
             selected["sequence"]
-            or "서열 정보가 없습니다."
+            or "서열 정보 없음"
+        )
+
+    with st.expander(
+        "단백질의 생물학적 기능"
+    ):
+
+        st.write(
+            selected["function"]
         )
 
     if st.button(
 
-        "2. AlphaFold 예측 모델 조회",
+        "2. AlphaFold 예측 구조 조회",
 
         type="primary",
 
-        key="lookup_alphafold"
+        key="alphafold_search"
 
     ):
 
@@ -1377,38 +1791,38 @@ if hits:
                 )
 
             st.session_state[
-                "alphafold_models"
+                "af_models"
             ] = models
 
             st.session_state[
-                "model_accession"
-            ] = selected["accession"]
+                "af_selected_protein"
+            ] = selected
 
             st.session_state.pop(
-                "loaded_data",
+                "loaded_protein",
                 None
             )
 
             if not models:
 
                 st.warning(
-                    "해당 단백질의 AlphaFold 예측 구조를 "
+                    "해당 단백질에 연결된 AlphaFold 모델을 "
                     "찾지 못했습니다."
                 )
 
-        except Exception as exc:
+        except Exception as error:
 
             st.error(
-                f"AlphaFold API 오류: {exc}"
+                f"AlphaFold API 오류: {error}"
             )
 
 
 # ============================================================
-# 14. AlphaFold 모델 선택 및 구조 분석 실행
+# 20. AlphaFold 모델 선택
 # ============================================================
 
 models = st.session_state.get(
-    "alphafold_models",
+    "af_models",
     []
 )
 
@@ -1417,7 +1831,7 @@ if models:
     st.divider()
 
     st.subheader(
-        "2. AlphaFold 예측 모델 선택"
+        "2. AlphaFold 구조 모델"
     )
 
     model_labels = [
@@ -1425,7 +1839,7 @@ if models:
         (
             f"{m['model_id']} | "
             f"버전 {m['version'] or '?'} | "
-            f"잔기 {m['start']}–{m['end']}"
+            f"잔기 {m['start']}~{m['end']}"
         )
 
         for m in models
@@ -1434,139 +1848,122 @@ if models:
 
     selected_model_label = st.selectbox(
 
-        "분석할 모델",
+        "예측 구조 선택",
 
         model_labels,
 
-        key="selected_af_model"
+        key="selected_model"
 
     )
 
-    model = models[
-        model_labels.index(selected_model_label)
+    selected_model = models[
+        model_labels.index(
+            selected_model_label
+        )
     ]
+
+    metric = selected_model["global_metric"]
+
+    if metric is not None:
+
+        st.metric(
+            "전체 구조 신뢰도 관련 지표",
+            f"{metric:.2f}"
+        )
+
+    st.caption(
+        "AlphaFold의 신뢰도 지표는 구조 예측의 품질과 관련된 값이며, "
+        "실제 실험 결과나 단백질 기능의 확실성을 의미하지 않습니다."
+    )
+
+    st.divider()
+
+    st.subheader(
+        "3. 수학적 분석 설정"
+    )
 
     c1, c2 = st.columns(2)
 
-    metric = model["global_metric"]
+    with c1:
 
-    c1.metric(
+        direction = st.selectbox(
 
-        "전체 신뢰도 관련 지표",
+            "단백질 절단 방향",
 
-        (
-            f"{metric:.2f}"
-            if isinstance(metric, (int, float))
-            else "정보 없음"
+            [
+                "PCA 주축",
+                "X축",
+                "Y축",
+                "Z축"
+            ],
+
+            key="axis_direction"
+
         )
 
-    )
+    with c2:
 
-    c2.metric(
+        voxel_size = st.slider(
 
-        "모델 서열 길이",
+            "격자 한 칸의 길이 (Å)",
 
-        (
-            f"{len(model['sequence']):,}개"
-            if model["sequence"]
-            else "정보 없음"
+            0.6,
+
+            1.8,
+
+            1.0,
+
+            0.1,
+
+            key="voxel_resolution"
+
         )
-
-    )
 
     st.caption(
-        "전체 지표는 모델 관련 신뢰도 정보이며, "
-        "실험으로 측정된 정확도나 생물학적 기능을 의미하지 않습니다."
-    )
-
-    st.markdown(
-        "### 단백질을 자를 방향 및 계산 설정"
-    )
-
-    axis_choice = st.selectbox(
-
-        "절단 방향",
-
-        [
-            "가장 긴 주축 (PCA)",
-            "X축",
-            "Y축",
-            "Z축"
-        ],
-
-        index=0,
-
-        key="slice_axis_choice",
-
-        help=(
-            "PCA는 단백질 원자 좌표가 "
-            "가장 길게 퍼진 방향을 자동으로 찾습니다."
-        )
-
-    )
-
-    voxel_size = st.slider(
-
-        "격자 한 칸의 길이 (Å)",
-
-        min_value=0.6,
-
-        max_value=1.8,
-
-        value=1.0,
-
-        step=0.1,
-
-        key="voxel_size",
-
-        help=(
-            "간격이 작을수록 정밀한 근사가 가능하지만 "
-            "계산량이 증가합니다."
-        )
-
+        "격자 간격이 작을수록 더 세밀하게 근사할 수 있지만 "
+        "계산량이 증가합니다."
     )
 
     if st.button(
 
-        "3. 3차원 구조 다운로드 및 단면 분석",
+        "4. 3차원 구조 불러오기 및 수학적 분석",
 
         type="primary",
 
-        key="download_and_analyze"
+        key="run_structure_analysis"
 
     ):
 
         try:
 
             with st.spinner(
-                "구조 다운로드 및 3차원 격자 분석 중..."
+                "구조 다운로드 및 수학적 계산 중..."
             ):
 
-                structure_text, fmt, source_url = (
+                structure_text, fmt, source = (
                     download_structure(
-                        model["pdb_url"],
-                        model["cif_url"]
+
+                        selected_model["pdb_url"],
+
+                        selected_model["cif_url"]
+
                     )
                 )
 
-                parsed_model = parse_model(
+                model = parse_model(
                     structure_text,
                     fmt
                 )
 
-                residue_df, ca_coords, ca_labels, plddt = (
-                    extract_residue_table(
-                        parsed_model
-                    )
+                residue_df, ca_coords, labels, confidence = (
+                    extract_residues(model)
                 )
 
                 atom_coords, atom_radii = (
-                    get_heavy_atom_data(
-                        parsed_model
-                    )
+                    extract_atom_data(model)
                 )
 
-                shape_result = calculate_cross_sections(
+                shape = calculate_voxel_sections(
 
                     atom_coords,
 
@@ -1574,203 +1971,276 @@ if models:
 
                     voxel_size,
 
-                    axis_choice
+                    direction
 
                 )
 
-                sasa_total, sasa_table = calculate_sasa(
-                    parsed_model,
-                    n_points=100
+                sasa_total, sasa_table = (
+                    calculate_sasa(model)
                 )
 
-            st.session_state["loaded_data"] = {
+            st.session_state[
+                "loaded_protein"
+            ] = {
 
-                "protein": selected,
+                "protein": st.session_state[
+                    "af_selected_protein"
+                ],
 
-                "model": model,
+                "model": selected_model,
 
                 "structure_text": structure_text,
 
-                "file_format": fmt,
+                "format": fmt,
 
-                "source_url": source_url,
+                "source": source,
 
                 "residue_df": residue_df,
 
                 "ca_coords": ca_coords,
 
-                "ca_labels": ca_labels,
+                "labels": labels,
 
-                "plddt": plddt,
+                "confidence": confidence,
 
                 "atom_count": len(atom_coords),
 
-                "shape": shape_result,
+                "shape": shape,
 
                 "sasa_total": sasa_total,
 
-                "sasa_table": sasa_table,
+                "sasa_table": sasa_table
 
             }
 
             st.success(
-                "3차원 구조 다운로드와 수학적 분석이 완료되었습니다."
+                "구조 분석이 완료되었습니다."
             )
 
-        except Exception as exc:
+        except Exception as error:
 
             st.error(
-                f"구조 분석 오류: {exc}"
+                f"구조 분석 오류: {error}"
             )
 
 
 # ============================================================
-# 15. 분석 결과 표시
+# 21. 분석 결과 화면
 # ============================================================
 
 loaded = st.session_state.get(
-    "loaded_data"
+    "loaded_protein"
 )
 
 if loaded:
 
-    result = loaded["shape"]
-
     protein = loaded["protein"]
 
+    shape = loaded["shape"]
+
     residue_df = loaded["residue_df"]
+
+    interpretation = get_biological_interpretation(
+        protein
+    )
 
     st.divider()
 
     st.header(
-        "3. 단백질 3차원 구조 및 수학적 분석"
+        "4. 단백질 구조 분석 결과"
     )
 
     st.write(
         f"**{protein['name']}** · "
-        f"UniProt **{protein['accession']}** · "
-        f"{protein['organism']} · "
-        f"모델 **{loaded['model']['model_id']}**"
+        f"UniProt ID: **{protein['accession']}**"
     )
 
-    a, b, c, d = st.columns(4)
+    c1, c2, c3, c4 = st.columns(4)
 
-    a.metric(
-        "아미노산 잔기",
+    c1.metric(
+        "아미노산",
         f"{len(residue_df):,}개"
     )
 
-    b.metric(
+    c2.metric(
         "분석 원자",
         f"{loaded['atom_count']:,}개"
     )
 
-    c.metric(
+    c3.metric(
         "근사 부피",
-        f"{result['volume']:,.1f} Å³"
+        f"{shape['volume']:,.1f} Å³"
     )
 
-    d.metric(
-        "실제 격자 간격",
-        f"{result['spacing']:.2f} Å"
+    c4.metric(
+        "전체 SASA",
+        f"{loaded['sasa_total']:,.1f} Å²"
     )
 
-    tab1, tab2, tab3, tab4 = st.tabs([
+    tabs = st.tabs([
 
         "① 3차원 구조",
 
-        "② 단면 넓이와 부피 (적분)",
+        "② 단면 넓이와 부피",
 
-        "③ 단면 넓이 변화 (미분)",
+        "③ 미분과 형태 변화",
 
-        "④ SASA와 신뢰도"
+        "④ 표면적과 신뢰도",
+
+        "⑤ 수학 계산 과정 및 활용"
 
     ])
+
 
     # ========================================================
     # TAB 1. 3차원 구조
     # ========================================================
 
-    with tab1:
+    with tabs[0]:
 
         st.subheader(
-            "AlphaFold 예측 3차원 구조"
+            "단백질 3차원 구조"
         )
 
         st.write(
-            "각 점은 아미노산의 Cα 원자를 나타내며, "
+            "각 점은 단백질의 Cα 원자를 나타내며 "
             "색은 해당 위치의 pLDDT 값을 나타냅니다."
         )
 
-        structure_fig = make_3d_figure(
+        fig = go.Figure()
 
-            loaded["ca_coords"],
+        fig.add_trace(
 
-            loaded["ca_labels"],
+            go.Scatter3d(
 
-            loaded["plddt"]
+                x=loaded["ca_coords"][:, 0],
+
+                y=loaded["ca_coords"][:, 1],
+
+                z=loaded["ca_coords"][:, 2],
+
+                mode="lines+markers",
+
+                text=loaded["labels"],
+
+                customdata=loaded["confidence"],
+
+                hovertemplate=(
+                    "%{text}<br>"
+                    "pLDDT: %{customdata:.1f}"
+                    "<extra></extra>"
+                ),
+
+                marker={
+
+                    "size": 3,
+
+                    "color": loaded["confidence"],
+
+                    "colorscale": "RdYlGn",
+
+                    "cmin": 0,
+
+                    "cmax": 100,
+
+                    "colorbar": {
+                        "title": "pLDDT"
+                    }
+
+                },
+
+                line={
+                    "color": "#94A3B8",
+                    "width": 4
+                }
+
+            )
+
+        )
+
+        fig.update_layout(
+
+            title="AlphaFold 예측 구조",
+
+            height=650,
+
+            scene={
+
+                "xaxis_title": "X (Å)",
+
+                "yaxis_title": "Y (Å)",
+
+                "zaxis_title": "Z (Å)",
+
+                "aspectmode": "data"
+
+            }
 
         )
 
         st.plotly_chart(
 
-            structure_fig,
+            fig,
 
             use_container_width=True,
 
-            key="protein_structure_3d"
+            key="protein_3d_visualization"
 
-        )
-
-        extension = (
-            "cif"
-            if loaded["file_format"] == "cif"
-            else "pdb"
         )
 
         st.download_button(
 
-            "구조 파일 다운로드",
+            "3차원 구조 파일 다운로드",
 
             data=loaded["structure_text"],
 
             file_name=(
-                f"{protein['accession']}_alphafold.{extension}"
+                f"{protein['accession']}_structure."
+                f"{loaded['format']}"
             ),
 
             mime="text/plain",
 
-            key="download_original_structure"
+            key="download_structure"
 
         )
 
-        st.caption(
-            f"구조 파일 출처: {loaded['source_url']}"
-        )
 
     # ========================================================
-    # TAB 2. 정적분: 단면 넓이와 부피
+    # TAB 2. 정적분과 부피 분석
     # ========================================================
 
-    with tab2:
+    with tabs[1]:
 
         st.subheader(
-            "정적분을 이용한 단백질 부피 근사"
+            "정적분을 이용한 단백질 부피 분석"
         )
 
         st.write(
-            "단백질의 원자 주변을 반데르발스 구로 근사하고, "
-            "3차원 공간을 작은 정육면체 격자로 나눕니다. "
-            "각 위치에서 단백질이 차지하는 단면 넓이를 계산한 뒤 "
-            "모든 단면의 넓이를 누적하여 부피를 구합니다."
+            "단백질의 3차원 구조를 일정한 간격의 단면으로 나누고 "
+            "각 위치에서 단백질이 차지하는 단면 넓이를 계산합니다."
+        )
+
+        st.latex(
+            r"A_i=N_i(\Delta x)^2"
+        )
+
+        st.write(
+            "Nᵢ는 i번째 단면에서 단백질이 차지하는 "
+            "격자 칸의 개수입니다."
         )
 
         st.latex(
             r"V=\int_a^b A(x)\,dx"
         )
 
+        st.write(
+            "각 단면의 넓이를 얇은 두께만큼 곱해 누적하면 "
+            "단백질이 차지하는 전체 부피를 근사할 수 있습니다."
+        )
+
         st.latex(
-            r"V\approx\sum_{i=1}^{n}A(x_i)\Delta x"
+            r"V\approx\sum_{i=1}^{n} A_i\Delta x"
         )
 
         area_fig = go.Figure()
@@ -1779,9 +2249,9 @@ if loaded:
 
             go.Scatter(
 
-                x=result["x"],
+                x=shape["x"],
 
-                y=result["area"],
+                y=shape["area"],
 
                 mode="lines",
 
@@ -1796,15 +2266,14 @@ if loaded:
         area_fig.update_layout(
 
             title=(
-                f"{result['axis_name']} 방향의 "
-                "위치별 단면 넓이"
+                f"{shape['axis_name']} 방향의 위치별 단면 넓이"
             ),
 
             xaxis_title="단면 위치 (Å)",
 
             yaxis_title="단면 넓이 (Å²)",
 
-            height=430
+            height=440
 
         )
 
@@ -1814,86 +2283,63 @@ if loaded:
 
             use_container_width=True,
 
-            key="cross_section_area_plot"
+            key="section_area_graph"
 
         )
 
         c1, c2, c3 = st.columns(3)
 
         c1.metric(
-            "단면 수",
-            f"{len(result['area']):,}개"
+            "분석 단면 수",
+            f"{len(shape['area']):,}개"
         )
 
         c2.metric(
-            "정적분 근사 부피",
-            f"{result['volume']:,.1f} Å³"
+            "근사 부피",
+            f"{shape['volume']:,.2f} Å³"
         )
 
         c3.metric(
-            "점유 voxel 수",
-            f"{result['voxel_count']:,}개"
+            "격자 간격",
+            f"{shape['spacing']:.2f} Å"
         )
 
-        st.write(
-            f"분석 방향: **{result['axis_name']}**"
-        )
-
-        st.write(
-            f"격자 간격: **{result['spacing']:.2f} Å**"
-        )
-
-        st.write(
-            f"3차원 격자 크기: **{result['shape']}**"
-        )
-
-        st.info(
-            "부피는 단백질 원자들의 반데르발스 구가 차지하는 "
-            "공간을 격자로 근사한 값입니다. "
-            "정확한 실험 부피나 용매 배제 부피와 동일하지 않습니다."
+        st.caption(
+            f"분석 방향: {shape['axis_name']} / "
+            f"격자 크기: {tuple(shape['shape'])}"
         )
 
         st.markdown(
-            "### 선택한 위치의 실제 단면 확인"
+            "### 실제 3차원 단면 확인"
         )
-
-        first = result["first_index"]
-
-        last = result["last_index"]
 
         selected_index = st.slider(
 
-            "단면 위치 번호",
+            "잘라 볼 단면 번호",
 
-            min_value=first,
+            min_value=shape["first"],
 
-            max_value=last,
+            max_value=shape["last"],
 
-            value=(first + last) // 2,
+            value=(
+                shape["first"] + shape["last"]
+            ) // 2,
 
-            key="selected_slice_index"
+            key="section_index"
 
-        )
-
-        selected_area = float(
-            result["area_all"][selected_index]
-        )
-
-        axis_value = float(
-            result["x_all"][selected_index]
         )
 
         slice_data = np.take(
 
-            result["occupied"],
+            shape["occupied"],
 
             selected_index,
 
-            axis=result["axis_index"]
+            axis=shape["axis_index"]
 
         )
 
-        p0, p1 = result["plane_axes"]
+        p0, p1 = shape["plane_axes"]
 
         slice_fig = go.Figure(
 
@@ -1901,9 +2347,9 @@ if loaded:
 
                 z=slice_data.T.astype(int),
 
-                x=result["axes"][p0],
+                x=shape["axes"][p0],
 
-                y=result["axes"][p1],
+                y=shape["axes"][p1],
 
                 colorscale=[
 
@@ -1922,15 +2368,15 @@ if loaded:
         slice_fig.update_layout(
 
             title=(
-                f"위치 {axis_value:.2f} Å의 단면 "
-                "(파란색: 단백질이 차지하는 공간)"
+                f"선택 위치의 단면 구조 "
+                f"(격자 점유 영역 표시)"
             ),
 
             xaxis_title="단면 좌표 (Å)",
 
             yaxis_title="단면 좌표 (Å)",
 
-            height=430
+            height=450
 
         )
 
@@ -1940,86 +2386,88 @@ if loaded:
 
             use_container_width=True,
 
-            key="selected_cross_section_heatmap"
+            key="single_section_graph"
 
+        )
+
+        current_area = float(
+            shape["area_all"][selected_index]
         )
 
         st.metric(
-            "선택한 단면의 넓이",
-            f"{selected_area:.2f} Å²"
+            "선택한 단면 넓이",
+            f"{current_area:.2f} Å²"
         )
 
-        # 단면 데이터 다운로드
-        cross_df = pd.DataFrame({
+        section_df = pd.DataFrame({
 
-            "위치 (Å)": result["x"],
+            "위치 (Å)": shape["x"],
 
-            "단면 넓이 (Å²)": result["area"]
+            "단면 넓이 (Å²)": shape["area"]
 
         })
 
         st.dataframe(
 
-            cross_df,
+            section_df,
 
             use_container_width=True,
 
             hide_index=True,
 
-            key="cross_section_data_table"
+            key="section_values_table"
 
         )
 
         st.download_button(
 
-            "단면 넓이 데이터 CSV 저장",
+            "단면 계산 결과 CSV 저장",
 
-            data=cross_df.to_csv(
+            section_df.to_csv(
                 index=False,
                 encoding="utf-8-sig"
             ),
 
-            file_name=(
-                f"{protein['accession']}_cross_sections.csv"
-            ),
+            file_name="cross_section_results.csv",
 
-            mime="text/csv",
-
-            key="download_cross_section_csv"
+            key="download_section_data"
 
         )
 
+        st.info(
+            "부피는 반데르발스 구의 합집합을 격자로 근사한 값입니다. "
+            "격자 간격이 달라지면 계산 결과도 달라질 수 있습니다."
+        )
+
+
     # ========================================================
-    # TAB 3. 미분: 단면 넓이 변화율
+    # TAB 3. 미분과 단면 변화
     # ========================================================
 
-    with tab3:
+    with tabs[2]:
 
         st.subheader(
-            "미분을 이용한 단면 넓이 변화율 분석"
+            "미분을 이용한 단면 넓이 변화 분석"
         )
 
         st.write(
-            "단면 넓이 A(x)가 위치에 따라 얼마나 빠르게 "
-            "변화하는지 수치 미분으로 근사합니다."
+            "각 위치의 단면 넓이가 다음 위치로 이동할 때 "
+            "얼마나 빠르게 변화하는지 계산합니다."
         )
 
         st.latex(
-            r"A'(x)\approx"
-            r"\frac{A(x+\Delta x)-A(x)}{\Delta x}"
+            r"A'(x)=\frac{dA(x)}{dx}"
         )
 
-        derivative = result["derivative"]
+        st.write(
+            "컴퓨터에서는 연속적인 미분 대신 "
+            "이웃한 단면 넓이의 차이를 이용한 수치 미분을 수행합니다."
+        )
 
-        derivative_df = pd.DataFrame({
-
-            "위치 (Å)": result["x"],
-
-            "단면 넓이 (Å²)": result["area"],
-
-            "단면 넓이 변화율 (Å)": derivative
-
-        })
+        st.latex(
+            r"A'(x_i)\approx"
+            r"\frac{A(x_{i+1})-A(x_{i-1})}{2\Delta x}"
+        )
 
         derivative_fig = go.Figure()
 
@@ -2027,13 +2475,13 @@ if loaded:
 
             go.Scatter(
 
-                x=result["x"],
+                x=shape["x"],
 
-                y=derivative,
+                y=shape["derivative"],
 
                 mode="lines",
 
-                name="A'(x) 근삿값"
+                name="단면 넓이 변화율"
 
             )
 
@@ -2046,13 +2494,13 @@ if loaded:
 
         derivative_fig.update_layout(
 
-            title="위치에 따른 단면 넓이 변화율",
+            title="위치별 단면 넓이 변화율",
 
-            xaxis_title="단면 위치 (Å)",
+            xaxis_title="위치 x (Å)",
 
-            yaxis_title="변화율 (Å²/Å = Å)",
+            yaxis_title="변화율 (Å)",
 
-            height=430
+            height=440
 
         )
 
@@ -2062,51 +2510,92 @@ if loaded:
 
             use_container_width=True,
 
-            key="cross_section_derivative_plot"
+            key="section_derivative_graph"
 
         )
 
-        valid = np.isfinite(
-            derivative
+        max_idx = int(
+            np.argmax(shape["derivative"])
         )
 
-        if valid.any():
+        min_idx = int(
+            np.argmin(shape["derivative"])
+        )
 
-            max_growth_idx = int(
-                np.nanargmax(derivative)
+        c1, c2 = st.columns(2)
+
+        c1.metric(
+
+            "가장 빠르게 넓어지는 위치",
+
+            f"{shape['x'][max_idx]:.2f} Å",
+
+            f"{shape['derivative'][max_idx]:.2f} Å"
+
+        )
+
+        c2.metric(
+
+            "가장 빠르게 좁아지는 위치",
+
+            f"{shape['x'][min_idx]:.2f} Å",
+
+            f"{shape['derivative'][min_idx]:.2f} Å"
+
+        )
+
+        st.markdown(
+            "### 단면 넓이의 극값 후보"
+        )
+
+        if shape["maxima"]:
+
+            st.write(
+                "극대 후보 위치:"
             )
 
-            max_shrink_idx = int(
-                np.nanargmin(derivative)
+            st.write([
+
+                round(
+                    float(shape["x"][i]),
+                    2
+                )
+
+                for i in shape["maxima"]
+
+            ])
+
+        if shape["minima"]:
+
+            st.write(
+                "극소 후보 위치:"
             )
 
-            c1, c2 = st.columns(2)
+            st.write([
 
-            c1.metric(
+                round(
+                    float(shape["x"][i]),
+                    2
+                )
 
-                "가장 빠르게 넓어지는 위치",
+                for i in shape["minima"]
 
-                f"{result['x'][max_growth_idx]:.2f} Å",
-
-                f"변화율 {derivative[max_growth_idx]:.2f} Å"
-
-            )
-
-            c2.metric(
-
-                "가장 빠르게 좁아지는 위치",
-
-                f"{result['x'][max_shrink_idx]:.2f} Å",
-
-                f"변화율 {derivative[max_shrink_idx]:.2f} Å"
-
-            )
+            ])
 
         st.caption(
-            "수치 미분은 격자 간격과 절단 방향에 영향을 받습니다. "
-            "이 값은 단백질의 기하학적 형태 변화율이지, "
-            "생물학적 기능이나 항체 결합력의 변화율은 아닙니다."
+            "극대·극소는 수치 미분값의 부호 변화로 찾은 후보입니다. "
+            "격자 해상도에 따라 위치가 달라질 수 있습니다."
         )
+
+        derivative_df = pd.DataFrame({
+
+            "위치 (Å)": shape["x"],
+
+            "단면 넓이 (Å²)": shape["area"],
+
+            "변화율 (Å)": shape["derivative"]
+
+        })
 
         st.dataframe(
 
@@ -2122,45 +2611,75 @@ if loaded:
 
         st.download_button(
 
-            "미분 분석 데이터 CSV 저장",
+            "미분 계산 결과 CSV 저장",
 
-            data=derivative_df.to_csv(
+            derivative_df.to_csv(
                 index=False,
                 encoding="utf-8-sig"
             ),
 
-            file_name=(
-                f"{protein['accession']}_area_derivative.csv"
-            ),
+            file_name="section_derivative.csv",
 
-            mime="text/csv",
-
-            key="download_derivative_csv"
+            key="download_derivative_data"
 
         )
 
+
     # ========================================================
-    # TAB 4. SASA 및 pLDDT
+    # TAB 4. SASA와 pLDDT
     # ========================================================
 
-    with tab4:
+    with tabs[3]:
 
         st.subheader(
-            "보조 분석: SASA와 구조 예측 신뢰도"
+            "보조 분석: 표면적과 구조 예측 신뢰도"
         )
 
         st.write(
-            "SASA는 용매가 접근할 수 있는 단백질 표면적이며, "
-            "pLDDT는 AlphaFold의 잔기별 국소 구조 예측 신뢰도입니다."
+            "SASA는 용매에 노출된 단백질 표면의 넓이를 의미하며, "
+            "pLDDT는 AI가 예측한 각 아미노산 주변 구조의 신뢰도입니다."
         )
 
-        if loaded["sasa_total"] is not None:
+        st.metric(
+            "전체 SASA",
+            f"{loaded['sasa_total']:,.2f} Å²"
+        )
 
-            st.metric(
+        if not loaded["sasa_table"].empty:
 
-                "전체 용매 접근 가능 표면적",
+            sasa_fig = px.line(
 
-                f"{loaded['sasa_total']:,.1f} Å²"
+                loaded["sasa_table"],
+
+                x="잔기 번호",
+
+                y="SASA (Å²)",
+
+                color="체인",
+
+                title="아미노산 잔기별 표면적"
+
+            )
+
+            st.plotly_chart(
+
+                sasa_fig,
+
+                use_container_width=True,
+
+                key="sasa_graph"
+
+            )
+
+            st.dataframe(
+
+                loaded["sasa_table"],
+
+                use_container_width=True,
+
+                hide_index=True,
+
+                key="sasa_table"
 
             )
 
@@ -2172,9 +2691,9 @@ if loaded:
 
             y="pLDDT",
 
-            hover_data=["잔기", "체인"],
+            hover_data=["잔기"],
 
-            title="아미노산 위치별 pLDDT"
+            title="위치별 구조 예측 신뢰도"
 
         )
 
@@ -2188,7 +2707,7 @@ if loaded:
 
             use_container_width=True,
 
-            key="residue_plddt_plot"
+            key="plddt_graph"
 
         )
 
@@ -2196,69 +2715,226 @@ if loaded:
 
             "평균 pLDDT",
 
-            f"{float(np.nanmean(loaded['plddt'])):.1f}"
+            f"{np.mean(loaded['confidence']):.2f}"
 
         )
 
         st.caption(
-            "pLDDT가 높다는 것은 해당 영역의 국소 구조 예측에 "
-            "대한 신뢰도가 높다는 뜻이지, 실험적으로 구조가 "
-            "확정되었다는 의미는 아닙니다."
+            "pLDDT는 예측된 구조의 국소 신뢰도를 나타내며 "
+            "단백질의 기능이나 실제 구조의 실험적 정확도를 "
+            "직접 보증하지 않습니다."
         )
 
-        if not loaded["sasa_table"].empty:
 
-            st.dataframe(
+    # ========================================================
+    # TAB 5. 수학 계산 과정 및 활용
+    # ========================================================
 
-                loaded["sasa_table"],
+    with tabs[4]:
 
-                use_container_width=True,
+        st.subheader(
+            "수학적 계산 과정과 연구 활용"
+        )
 
-                hide_index=True,
+        st.markdown(
+            "## ① 공간좌표를 이용한 단백질 형태 표현"
+        )
 
-                key="residue_sasa_table"
+        st.write(
+            "PDB 또는 mmCIF 구조 파일에는 각 원자의 "
+            "3차원 좌표와 원자 종류가 기록되어 있습니다. "
+            "본 프로그램은 이 좌표를 이용해 원자 주변을 "
+            "반데르발스 구로 표현합니다."
+        )
 
-            )
+        st.latex(
+            r"(x-x_i)^2+(y-y_i)^2+(z-z_i)^2\leq r_i^2"
+        )
+
+        st.write(
+            "위 식은 원자 i를 중심으로 반지름 rᵢ인 구 안에 "
+            "공간상의 한 점이 포함되는지를 판단하는 조건입니다. "
+            "여러 원자의 구가 차지하는 공간을 합쳐 "
+            "단백질의 입체적인 형태를 근사합니다."
+        )
+
+        st.divider()
+
+        st.markdown(
+            "## ② 정적분을 이용한 부피 계산"
+        )
+
+        st.write(
+            "단백질을 일정한 간격으로 잘라 각 단면이 "
+            "차지하는 격자의 수를 계산합니다."
+        )
+
+        st.latex(
+            r"A_i=N_i(\Delta x)^2"
+        )
+
+        st.write(
+            "Nᵢ는 해당 단면의 점유 격자 수이며, "
+            "Δx는 한 격자의 길이입니다."
+        )
+
+        st.latex(
+            r"V\approx\sum_{i=1}^{n}A_i\Delta x"
+        )
+
+        st.write(
+            "각 단면의 넓이에 얇은 두께를 곱하여 더하면 "
+            "전체 부피를 구할 수 있습니다. "
+            "이는 정적분을 직사각형의 합으로 근사하는 "
+            "리만 합의 원리입니다."
+        )
+
+        st.write(
+            f"현재 분석 결과: 약 **{shape['volume']:,.2f} Å³**"
+        )
+
+        st.divider()
+
+        st.markdown(
+            "## ③ 미분을 이용한 형태 변화 분석"
+        )
+
+        st.write(
+            "단백질의 단면 넓이를 위치 x에 대한 함수 A(x)로 "
+            "정의하면, 도함수는 위치에 따른 넓이의 변화율을 나타냅니다."
+        )
+
+        st.latex(
+            r"A'(x)=\frac{dA(x)}{dx}"
+        )
+
+        st.latex(
+            r"A'(x_i)\approx"
+            r"\frac{A(x_{i+1})-A(x_{i-1})}{2\Delta x}"
+        )
+
+        st.write(
+            "실제 좌표 데이터는 연속함수가 아니라 일정한 간격의 "
+            "격자 데이터이므로 중앙 차분을 사용합니다. "
+            "도함수가 양수인 구간에서는 단면 넓이가 증가하고, "
+            "음수인 구간에서는 감소합니다."
+        )
+
+        st.divider()
+
+        st.markdown(
+            "## ④ 적분과 미분의 관계"
+        )
+
+        st.write(
+            "위치 x까지 누적된 부피를 V(x)라고 하면 "
+            "정적분으로 다음과 같이 나타낼 수 있습니다."
+        )
+
+        st.latex(
+            r"V(x)=\int_a^x A(t)\,dt"
+        )
+
+        st.write(
+            "미적분의 기본정리에 따라 이를 미분하면 "
+            "해당 위치의 단면 넓이가 됩니다."
+        )
+
+        st.latex(
+            r"V'(x)=A(x)"
+        )
+
+        st.divider()
+
+        st.markdown(
+            "## ⑤ 이 분석은 어디에 활용할 수 있을까?"
+        )
+
+        st.markdown(
+            f"### {interpretation['title']}"
+        )
+
+        st.write(
+            "**단백질의 생물학적 기능**"
+        )
+
+        st.write(
+            interpretation["function"]
+        )
+
+        st.write(
+            "**형태 분석의 활용 가능성**"
+        )
+
+        st.write(
+            interpretation["application"]
+        )
+
+        st.warning(
+            "해석 시 주의사항: "
+            + interpretation["limitation"]
+        )
+
+        st.markdown(
+            "### 일반적인 연구 활용"
+        )
+
+        st.write(
+            "첫째, 서로 다른 단백질이나 변이 단백질의 "
+            "부피와 단면 넓이를 비교하여 구조적 차이를 "
+            "정량적으로 파악할 수 있습니다."
+        )
+
+        st.write(
+            "둘째, 특정 위치의 단면이 급격하게 좁아지거나 "
+            "넓어지는 현상을 확인하여 입체 구조의 특징을 "
+            "분석할 수 있습니다."
+        )
+
+        st.write(
+            "셋째, 단백질의 표면적과 노출 부위를 분석하여 "
+            "항체나 다른 분자가 상호작용할 수 있는 "
+            "구조적 영역을 연구하는 기초 자료로 활용할 수 있습니다."
+        )
+
+        st.write(
+            "단, 단백질의 단면 넓이와 부피만으로 "
+            "생물학적 기능, 기계적 강도, 항체 결합 친화도를 "
+            "확정할 수는 없습니다. 실제 기능과 연결하려면 "
+            "단백질의 조립 상태, 상호작용 및 실험 자료가 필요합니다."
+        )
 
 
 # ============================================================
-# 16. 앱의 범위와 연구상 주의사항
+# 22. 앱 마무리
 # ============================================================
 
 st.divider()
 
 st.subheader(
-    "앱의 범위와 연구 해석 시 주의사항"
+    "연구상 한계"
 )
 
 st.write(
-    "이 앱은 단백질 이름으로 UniProt 항목을 검색하고, "
-    "연결된 AlphaFold Database의 기존 예측 구조를 가져와 "
-    "시각화하고 분석합니다. 새로운 아미노산 서열의 구조를 "
-    "앱 안에서 처음부터 예측하는 기능은 아닙니다."
+    "본 앱은 AlphaFold Database에 저장된 단백질의 "
+    "기존 예측 구조를 가져오는 프로그램이며, "
+    "새로운 아미노산 서열의 3차원 구조를 직접 예측하지 않습니다."
 )
 
 st.write(
-    "부피는 원자 반데르발스 구의 합집합을 격자로 근사한 값이며, "
-    "격자 간격에 따라 결과가 달라질 수 있습니다. "
-    "격자 간격이 작아질수록 계산이 세밀해질 수 있지만 "
-    "계산 시간과 메모리 사용량도 증가합니다."
+    "부피 계산은 원자의 반데르발스 구를 voxel 격자로 "
+    "근사하는 방식입니다. 격자 간격이 작아질수록 "
+    "공간을 세밀하게 표현할 수 있지만 계산 결과에는 "
+    "격자 근사 오차가 남습니다."
 )
 
 st.write(
-    "단면 넓이는 절단 방향에 따라 달라집니다. "
-    "PCA 방향은 단백질이 가장 길게 퍼진 방향을 자동으로 찾습니다. "
-    "서로 다른 단백질의 부피를 비교할 때는 동일한 격자 간격과 "
-    "원자 반지름 기준을 사용해야 합니다."
-)
-
-st.write(
-    "부피와 단면 넓이 변화율은 단백질의 기하학적 특성을 설명하는 "
-    "수학적 지표입니다. 이 값만으로 단백질의 생물학적 기능, "
-    "항체 결합 친화도 또는 치료 효과를 확정할 수 없습니다."
+    "케라틴처럼 여러 단백질이 결합하여 섬유 구조를 "
+    "형성하는 경우, 단일 단백질의 예측 구조만으로 "
+    "전체 섬유의 형태와 물리적 특성을 설명할 수 없습니다."
 )
 
 st.caption(
-    "Data sources: UniProt REST API · AlphaFold Protein Structure Database. "
-    "Analysis: Biopython · NumPy · SciPy · Plotly."
+    "Protein 3D Math Analyzer | "
+    "UniProt API · AlphaFold Database · Python · Streamlit"
 )
