@@ -3,5 +3,5 @@ requests
 biopython
 numpy
 pandas
-scipy
 plotly
+openprotein-python>=0.21.0
