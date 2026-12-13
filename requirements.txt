@@ -4,4 +4,3 @@ biopython
 numpy
 pandas
 plotly
-openprotein-python>=0.21.0
