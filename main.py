@@ -3,48 +3,181 @@ import streamlit as st
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+import requests
+import py3Dmol
+from Bio.PDB import PDBParser
+from scipy.spatial.distance import cdist
+from io import StringIO
+import streamlit.components.v1 as components
+
+# ==========================================
+# 기본 설정
+# ==========================================
 
 st.set_page_config(
-    page_title="TNF-α Antibody Response Analyzer",
+    page_title="TNF-α Antibody Analyzer",
     page_icon="🧬",
     layout="wide"
 )
 
-st.title("TNF-α Antibody Response Analyzer")
-st.caption("인플릭시맙의 TNF-α 결합과 시간에 따른 염증 반응을 미분방정식으로 분석하는 시뮬레이터")
+st.title("TNF-α Antibody Analyzer")
+st.caption("Infliximab · Protein Structure · Differential Equation")
 
-st.markdown("""
-이 앱은 TNF-α와 인플릭시맙의 결합 과정을 질량작용 법칙으로 모델링하고,
-항체 결합률에 따른 염증 지표의 시간적 변화를 계산합니다.
+# ==========================================
+# PDB 구조 불러오기
+# ==========================================
 
-※ 교육용 수학 모델이며 실제 환자의 치료 효과나 임상 결과를 예측하지 않습니다.
-""")
+@st.cache_data
+def load_structure():
 
-# -------------------------
-# 1. 입력 변수
-# -------------------------
+    url = "https://files.rcsb.org/download/4G3Y.pdb"
 
-st.sidebar.header("분석 조건 설정")
+    response = requests.get(url, timeout=30)
+    response.raise_for_status()
+
+    pdb_text = response.text
+
+    if "ATOM" not in pdb_text:
+        raise ValueError("PDB 구조 데이터를 확인할 수 없습니다.")
+
+    return pdb_text
+
+
+# ==========================================
+# 3D 구조 시각화
+# ==========================================
+
+def show_3d_structure(pdb_text):
+
+    viewer = py3Dmol.view(
+        width=650,
+        height=460
+    )
+
+    viewer.addModel(pdb_text, "pdb")
+
+    # TNF-alpha: chain C
+    viewer.setStyle(
+        {"chain": "C"},
+        {
+            "cartoon": {
+                "color": "#3985C8"
+            }
+        }
+    )
+
+    # Infliximab Fab light chain: chain A
+    viewer.setStyle(
+        {"chain": "A"},
+        {
+            "cartoon": {
+                "color": "#E7B84B"
+            }
+        }
+    )
+
+    # Infliximab Fab heavy chain: chain B
+    viewer.setStyle(
+        {"chain": "B"},
+        {
+            "cartoon": {
+                "color": "#E58A55"
+            }
+        }
+    )
+
+    viewer.setBackgroundColor("white")
+    viewer.zoomTo()
+
+    return viewer._make_html()
+
+
+# ==========================================
+# 단백질 구조의 거리 분석
+# ==========================================
+
+def analyze_structure(pdb_text):
+
+    parser = PDBParser(QUIET=True)
+
+    structure = parser.get_structure(
+        "TNF_Infliximab",
+        StringIO(pdb_text)
+    )
+
+    model = structure[0]
+
+    tnf_atoms = []
+    fab_atoms = []
+
+    tnf_residues = []
+    fab_residues = []
+
+    # 수소 원자는 제외하고 거리 계산
+    for chain_id in ["A", "B", "C"]:
+
+        chain = model[chain_id]
+
+        for residue in chain:
+
+            if residue.id[0] != " ":
+                continue
+
+            for atom in residue:
+
+                if atom.element in ["H", "D"]:
+                    continue
+
+                if chain_id == "C":
+                    tnf_atoms.append(atom.coord)
+                    tnf_residues.append(
+                        f"C:{residue.resname}{residue.id[1]}"
+                    )
+
+                else:
+                    fab_atoms.append(atom.coord)
+                    fab_residues.append(
+                        f"{chain_id}:{residue.resname}{residue.id[1]}"
+                    )
+
+    tnf_coords = np.array(tnf_atoms)
+    fab_coords = np.array(fab_atoms)
+
+    # 모든 TNF-alpha 원자와 Fab 원자 사이 거리
+    distances = cdist(tnf_coords, fab_coords)
+
+    min_distance = float(np.min(distances))
+
+    # 5 Å 이내 원자 쌍을 이루는 잔기 쌍
+    atom_pairs = np.where(distances <= 5.0)
+
+    residue_pairs = set()
+
+    for i, j in zip(atom_pairs[0], atom_pairs[1]):
+
+        residue_pairs.add(
+            (
+                tnf_residues[i],
+                fab_residues[j]
+            )
+        )
+
+    return min_distance, len(residue_pairs)
+
+
+# ==========================================
+# 사이드바: 분석 조건
+# ==========================================
+
+st.sidebar.header("분석 조건")
 
 antibody_conc = st.sidebar.slider(
-    "인플릭시맙 농도 (nM)",
-    min_value=0.1,
-    max_value=100.0,
-    value=10.0,
-    step=0.1
+    "항체 농도 (nM)",
+    0.1, 100.0, 10.0, 0.1
 )
 
 kon = st.sidebar.number_input(
-    "결합 속도 상수 kon (nM⁻¹·h⁻¹)",
-    min_value=0.0001,
-    max_value=1.0,
-    value=0.01,
-    step=0.001,
-    format="%.4f"
-)
-
-koff = st.sidebar.number_input(
-    "해리 속도 상수 koff (h⁻¹)",
+    "결합 속도 상수 kon",
     min_value=0.0001,
     max_value=1.0,
     value=0.02,
@@ -52,330 +185,356 @@ koff = st.sidebar.number_input(
     format="%.4f"
 )
 
-emax = st.sidebar.slider(
-    "최대 중화 효과 Emax",
-    min_value=0.0,
+koff = st.sidebar.number_input(
+    "해리 속도 상수 koff",
+    min_value=0.0001,
     max_value=1.0,
-    value=0.9,
-    step=0.05
+    value=0.05,
+    step=0.001,
+    format="%.4f"
+)
+
+emax = st.sidebar.slider(
+    "최대 중화 효과",
+    0.0, 1.0, 0.9, 0.05
 )
 
 kout = st.sidebar.slider(
-    "염증 지표 반응 속도 kout (h⁻¹)",
-    min_value=0.01,
-    max_value=1.0,
-    value=0.15,
-    step=0.01
+    "염증 지표 반응 속도",
+    0.01, 1.0, 0.12, 0.01
 )
 
 total_time = st.sidebar.slider(
-    "분석 시간 (h)",
-    min_value=12,
-    max_value=240,
-    value=72,
-    step=12
+    "분석 시간 (시간)",
+    12, 240, 72, 12
 )
+
+# ==========================================
+# 미분방정식 계산
+# ==========================================
 
 dt = 0.05
 
-# -------------------------
-# 2. 초기 조건
-# -------------------------
+time = np.arange(
+    0,
+    total_time + dt,
+    dt
+)
 
-Ag0 = 1.0       # 초기 TNF-α 농도 (nM)
-B0 = 0.0        # 초기 결합 복합체 농도
-R0 = 1.0        # 초기 염증 지표 (상대값)
-
-time = np.arange(0, total_time + dt, dt)
-
-B = np.zeros(len(time))
+# 초기 조건
 theta = np.zeros(len(time))
 R = np.zeros(len(time))
-dR = np.zeros(len(time))
 
-B[0] = B0
-theta[0] = B0 / Ag0
-R[0] = R0
+theta[0] = 0.0
+R[0] = 1.0
 
-# -------------------------
-# 3. 미분방정식 계산
-# 오일러 방법
-# -------------------------
-
+# TNF-alpha 결합률 미분방정식
 for i in range(len(time) - 1):
 
-    # 항체-항원 결합량 변화
-    dB_dt = (
-        kon * antibody_conc * (Ag0 - B[i])
-        - koff * B[i]
+    dtheta = (
+        kon * antibody_conc * (1 - theta[i])
+        - koff * theta[i]
     )
 
-    B[i + 1] = B[i] + dB_dt * dt
+    theta[i + 1] = np.clip(
+        theta[i] + dtheta * dt,
+        0,
+        1
+    )
 
-    # 수치 오차로 인한 범위 초과 방지
-    B[i + 1] = np.clip(B[i + 1], 0, Ag0)
-
-    # TNF-α 결합 비율
-    theta[i + 1] = B[i + 1] / Ag0
-
-    # 항체 중화 작용을 반영한 염증 지표 변화
-    dR_dt = kout * (
+    # 염증 지표 변화 미분방정식
+    dR = kout * (
         1 - emax * theta[i] - R[i]
     )
 
-    R[i + 1] = R[i] + dR_dt * dt
-    R[i + 1] = max(R[i + 1], 0)
-
-# 염증 지표의 순간 변화율 계산
-dR = kout * (1 - emax * theta - R)
-
-# 누적 결합 정도: 결합률-시간 그래프 아래 면적
-cumulative_binding = np.zeros(len(time))
-
-for i in range(1, len(time)):
-    cumulative_binding[i] = (
-        cumulative_binding[i - 1]
-        + (theta[i] + theta[i - 1]) / 2 * dt
+    R[i + 1] = max(
+        0,
+        R[i] + dR * dt
     )
 
-# -------------------------
-# 4. 분석 지표 계산
-# -------------------------
-
-equilibrium_binding = (
-    kon * antibody_conc
-    / (kon * antibody_conc + koff)
+# 염증 지표 순간 변화율
+dR_dt = kout * (
+    1 - emax * theta - R
 )
 
-equilibrium_time_constant = 1 / (
-    kon * antibody_conc + koff
+# ==========================================
+# 구조 데이터 분석
+# ==========================================
+
+st.subheader("① 실제 항체-항원 3차원 구조")
+
+st.markdown(
+    "PDB 4G3Y · Infliximab Fab – TNF-α"
 )
 
-max_binding = np.max(theta)
-final_binding = theta[-1]
-final_inflammation = R[-1]
-final_reduction = (1 - final_inflammation) * 100
+try:
 
-fastest_reduction_index = np.argmin(dR)
-fastest_reduction_time = time[fastest_reduction_index]
-fastest_reduction_rate = dR[fastest_reduction_index]
+    pdb_text = load_structure()
 
-# -------------------------
-# 5. 주요 결과
-# -------------------------
+    left, right = st.columns([1.55, 1])
 
-st.subheader("분석 결과")
+    with left:
 
-col1, col2, col3, col4 = st.columns(4)
+        html = show_3d_structure(pdb_text)
 
-col1.metric(
-    "최종 TNF-α 결합률",
-    f"{final_binding * 100:.2f}%"
+        components.html(
+            html,
+            height=470,
+            scrolling=False
+        )
+
+        st.markdown(
+            """
+            <div style="display:flex; gap:18px; font-size:13px;">
+            <span style="color:#3985C8;">● TNF-α</span>
+            <span style="color:#E7B84B;">● Fab 경쇄</span>
+            <span style="color:#E58A55;">● Fab 중쇄</span>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+    with right:
+
+        min_dist, contact_count = analyze_structure(
+            pdb_text
+        )
+
+        st.markdown("**구조적 분석 결과**")
+
+        st.metric(
+            "최소 원자 간 거리",
+            f"{min_dist:.2f} Å"
+        )
+
+        st.metric(
+            "5 Å 이내 접촉 잔기 쌍",
+            f"{contact_count}개"
+        )
+
+        st.markdown(
+            """
+            <div style="
+                background:#F2F6FA;
+                padding:14px;
+                border-radius:10px;
+                font-size:13px;
+                color:#344054;
+            ">
+            TNF-α와 인플릭시맙 Fab 사이의
+            원자 좌표를 이용해 공간적 거리를 계산했습니다.
+            최소 거리는 두 분자의 가장 가까운 원자 사이의 거리이며,
+            접촉 잔기 쌍은 원자 간 거리가 5 Å 이하인 잔기 조합입니다.
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+except Exception as e:
+
+    st.error(
+        "3차원 구조 데이터를 불러오지 못했습니다. "
+        "인터넷 연결과 설치 패키지를 확인해 주세요."
+    )
+
+    st.caption(str(e))
+
+# ==========================================
+# 수학적 분석
+# ==========================================
+
+st.divider()
+
+st.subheader("② 항체 작용에 따른 염증 반응 분석")
+
+st.markdown(
+    "항체의 결합률과 염증 지표의 변화를 하나의 그래프에서 비교합니다."
 )
 
-col2.metric(
+# 주요 결과
+final_binding = theta[-1] * 100
+final_inflammation = R[-1] * 100
+
+initial_inflammation = R[0] * 100
+
+reduction = (
+    (initial_inflammation - final_inflammation)
+    / initial_inflammation
+) * 100
+
+# 가장 빠른 감소 시점
+fastest_index = np.argmin(dR_dt)
+
+fastest_time = time[fastest_index]
+
+fastest_rate = dR_dt[fastest_index]
+
+c1, c2, c3 = st.columns(3)
+
+c1.metric(
+    "최종 항체 결합률",
+    f"{final_binding:.1f}%"
+)
+
+c2.metric(
     "최종 염증 지표",
-    f"{final_inflammation:.3f}"
+    f"{final_inflammation:.1f}%"
 )
 
-col3.metric(
-    "염증 지표 감소율",
-    f"{final_reduction:.2f}%"
+c3.metric(
+    "초기 대비 염증 지표 감소율",
+    f"{reduction:.1f}%"
 )
 
-col4.metric(
-    "누적 결합 정도",
-    f"{cumulative_binding[-1]:.2f} h"
-)
+# ==========================================
+# 핵심 그래프 하나
+# ==========================================
 
-st.info(
-    f"염증 지표의 가장 빠른 감소 시점은 "
-    f"{fastest_reduction_time:.2f}시간이며, "
-    f"이때 변화율은 {fastest_reduction_rate:.4f} /h 입니다."
-)
-
-# -------------------------
-# 6. 결합률 그래프
-# -------------------------
-
-st.subheader("① 시간에 따른 TNF-α 결합률")
-
-fig1, ax1 = plt.subplots(figsize=(9, 4))
+fig, ax1 = plt.subplots(figsize=(10, 4.8))
 
 ax1.plot(
     time,
     theta * 100,
-    linewidth=2,
-    label="Antibody binding"
+    color="#E58A55",
+    linewidth=2.5,
+    label="TNF-alpha binding"
 )
 
-ax1.axhline(
-    equilibrium_binding * 100,
-    linestyle="--",
-    label="Theoretical equilibrium"
+ax1.set_xlabel(
+    "Time (hours)",
+    fontsize=11
 )
 
-ax1.set_xlabel("Time (hours)")
-ax1.set_ylabel("TNF-α binding (%)")
-ax1.set_title("Time-dependent antibody binding")
-ax1.legend()
-ax1.grid(alpha=0.25)
+ax1.set_ylabel(
+    "Antibody binding (%)",
+    color="#C87542"
+)
 
-st.pyplot(fig1)
-plt.close(fig1)
+ax1.tick_params(
+    axis="y",
+    labelcolor="#C87542"
+)
 
-st.markdown("""
-결합률 그래프를 통해 항체가 TNF-α에 결합하는 속도와
-시간이 지남에 따라 평형 상태에 접근하는 양상을 확인할 수 있습니다.
-""")
+ax1.set_ylim(0, 105)
 
-# -------------------------
-# 7. 염증 지표 그래프
-# -------------------------
-
-st.subheader("② 시간에 따른 염증 지표 변화")
-
-fig2, ax2 = plt.subplots(figsize=(9, 4))
+ax2 = ax1.twinx()
 
 ax2.plot(
     time,
-    R,
-    linewidth=2,
+    R * 100,
+    color="#3985C8",
+    linewidth=2.5,
     label="Inflammation marker"
 )
 
-ax2.axhline(
-    1.0,
-    linestyle="--",
-    label="Initial level"
+ax2.set_ylabel(
+    "Relative inflammation (%)",
+    color="#3985C8"
 )
 
-ax2.set_xlabel("Time (hours)")
-ax2.set_ylabel("Relative inflammation level")
-ax2.set_title("Time-dependent inflammatory response")
-ax2.legend()
-ax2.grid(alpha=0.25)
-
-st.pyplot(fig2)
-plt.close(fig2)
-
-st.markdown("""
-항체 결합률이 증가하면 TNF-α의 염증 유발 작용이 억제된다고 가정합니다.
-염증 지표는 이러한 변화에 즉시 반응하는 것이 아니라
-일정한 반응 속도를 가지고 새로운 상태에 접근합니다.
-""")
-
-# -------------------------
-# 8. 미분 분석
-# -------------------------
-
-st.subheader("③ 염증 지표의 순간 변화율")
-
-fig3, ax3 = plt.subplots(figsize=(9, 4))
-
-ax3.plot(
-    time,
-    dR,
-    linewidth=2,
-    label="dR/dt"
+ax2.tick_params(
+    axis="y",
+    labelcolor="#3985C8"
 )
 
-ax3.axhline(
-    0,
-    linestyle="--",
-    color="gray"
+ax2.set_ylim(0, 105)
+
+ax1.set_title(
+    "Antibody Binding and Inflammatory Response",
+    fontsize=13,
+    pad=15
 )
 
-ax3.scatter(
-    fastest_reduction_time,
-    fastest_reduction_rate,
-    s=60,
-    label="Fastest reduction"
+ax1.grid(
+    alpha=0.2
 )
 
-ax3.set_xlabel("Time (hours)")
-ax3.set_ylabel("Rate of change")
-ax3.set_title("Derivative of inflammatory response")
-ax3.legend()
-ax3.grid(alpha=0.25)
+lines1, labels1 = ax1.get_legend_handles_labels()
+lines2, labels2 = ax2.get_legend_handles_labels()
 
-st.pyplot(fig3)
-plt.close(fig3)
-
-st.markdown("""
-도함수는 염증 지표가 시간에 따라 얼마나 빠르게 변하는지 나타냅니다.
-도함수가 음수이면 염증 지표가 감소하고,
-0에 가까워지면 감소 속도가 느려지고 있음을 의미합니다.
-""")
-
-# -------------------------
-# 9. 누적 결합 정도
-# -------------------------
-
-st.subheader("④ 시간에 따른 누적 결합 정도")
-
-fig4, ax4 = plt.subplots(figsize=(9, 4))
-
-ax4.plot(
-    time,
-    cumulative_binding,
-    linewidth=2,
-    label="Cumulative binding"
+ax1.legend(
+    lines1 + lines2,
+    labels1 + labels2,
+    loc="center right",
+    frameon=False
 )
 
-ax4.set_xlabel("Time (hours)")
-ax4.set_ylabel("Cumulative binding (hours)")
-ax4.set_title("Accumulated antibody binding")
-ax4.legend()
-ax4.grid(alpha=0.25)
+fig.tight_layout()
 
-st.pyplot(fig4)
-plt.close(fig4)
-
-st.markdown("""
-누적 결합 정도는 결합률을 시간에 대해 누적한 값으로,
-항체가 분석 시간 동안 TNF-α에 결합해 있었던 정도를 비교하는 지표입니다.
-""")
-
-# -------------------------
-# 10. 결과 데이터
-# -------------------------
-
-st.subheader("시간별 계산 데이터")
-
-result_df = pd.DataFrame({
-    "Time (h)": time,
-    "Binding fraction": theta,
-    "Binding (%)": theta * 100,
-    "Inflammation level": R,
-    "dR/dt": dR,
-    "Cumulative binding (h)": cumulative_binding
-})
-
-st.dataframe(
-    result_df.iloc[::max(1, int(1 / dt))].round(4),
+st.pyplot(
+    fig,
     use_container_width=True
 )
 
-csv = result_df.to_csv(index=False).encode("utf-8-sig")
+plt.close(fig)
 
-st.download_button(
-    label="분석 데이터 CSV 다운로드",
-    data=csv,
-    file_name="TNF_antibody_analysis.csv",
-    mime="text/csv"
+# ==========================================
+# 미분 분석 결과
+# ==========================================
+
+st.markdown(
+    f"""
+    **미분 분석 결과**
+
+    염증 지표가 가장 빠르게 감소하는 시점은
+    **{fastest_time:.2f}시간**이며,
+    해당 시점의 순간 변화율은
+    **{fastest_rate:.4f} /시간**입니다.
+    """
 )
 
-# -------------------------
-# 11. 모델의 한계
-# -------------------------
+# ==========================================
+# 수학적 모델
+# ==========================================
 
-with st.expander("모델의 가정과 한계 확인"):
-    st.markdown("""
-    1. 인플릭시맙의 농도는 분석 시간 동안 일정하다고 가정했습니다.
-    2. TNF-α와 항체의 결합은 단순한 1:1 결합 모델로 표현했습니다.
-    3. 항체가 결합한 TNF-α는 염증 유발 작용을 하지 않는다고 가정했습니다.
-    4. 염증 지표는 항체 결합률에 비례해 변화하는 단순화된 모델을 사용했습니다.
-    5. 실제 인체에서는 면역세포, 여러 사이토카인, 조직 환경 등이 함께 작용하므로
-       이 모델만으로 실제 치료 효과를 예측할 수 없습니다.
-    """)
+with st.expander("적용한 수학적 모델"):
+
+    st.latex(
+        r"\frac{{d\theta}}{{dt}}"
+        r"=k_{{on}}[Ab](1-\theta)-k_{{off}}\theta"
+    )
+
+    st.caption(
+        "θ: TNF-α 결합률, [Ab]: 항체 농도"
+    )
+
+    st.latex(
+        r"\frac{{dR}}{{dt}}"
+        r"=k_{{out}}(1-E_{{max}}\theta-R)"
+    )
+
+    st.caption(
+        "R: 상대적 염증 지표"
+    )
+
+    st.caption(
+        "두 미분방정식은 오일러 방법으로 수치적으로 계산했습니다."
+    )
+
+# ==========================================
+# 모델의 한계
+# ==========================================
+
+with st.expander("모델의 한계"):
+
+    st.write(
+        """
+        이 앱은 항체의 결합과 염증 반응의 관계를
+        이해하기 위한 교육용 수학 모델입니다.
+
+        실제 TNF-α는 삼량체를 형성하고 항체와의 결합도
+        단순한 1:1 결합으로 완전히 설명되지 않습니다.
+
+        또한 실제 인체의 항체 농도, 면역세포 반응,
+        염증 신호 전달 과정은 훨씬 복잡합니다.
+
+        따라서 입력한 결합 속도 상수와 농도는
+        실제 인플릭시맙의 임상 측정값이 아닌
+        시뮬레이션을 위한 가정값입니다.
+        """
+    )
+
+st.caption(
+    "Structure source: RCSB Protein Data Bank · PDB 4G3Y"
+)
+
