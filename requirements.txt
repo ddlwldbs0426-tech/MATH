@@ -1,6 +1,8 @@
 streamlit
-requests
-biopython
 numpy
 pandas
-plotly
+matplotlib
+requests
+py3Dmol
+biopython
+scipy
