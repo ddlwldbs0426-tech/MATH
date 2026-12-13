@@ -1,7 +1,7 @@
 streamlit
+requests
 biopython
 numpy
 pandas
 scipy
 plotly
-requests
